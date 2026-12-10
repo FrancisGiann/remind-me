@@ -14,7 +14,30 @@ class NativeBridge {
             const {},
       );
     } on PlatformException {
-      return {'notifications': false, 'exactAlarms': false};
+      return {
+        'notifications': false,
+        'runtimeNotifications': false,
+        'notificationsPrompted': false,
+        'notificationsCanAskAgain': false,
+        'notificationsNeedSettings': true,
+        'exactAlarms': false,
+      };
+    }
+  }
+
+  static Future<bool> setupComplete() async {
+    try {
+      return await _channel.invokeMethod<bool>('setupComplete') ?? false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  static Future<bool> completeSetup() async {
+    try {
+      return await _channel.invokeMethod<bool>('completeSetup') ?? false;
+    } on PlatformException {
+      return false;
     }
   }
 
@@ -46,11 +69,20 @@ class NativeBridge {
     }
   }
 
-  static Future<bool> requestNotifications() async {
+  static Future<Map<String, dynamic>> requestNotifications() async {
     try {
-      return await _channel.invokeMethod<bool>('requestNotifications') ?? false;
+      return Map<String, dynamic>.from(
+        await _channel.invokeMethod<Map<dynamic, dynamic>>(
+              'requestNotifications',
+            ) ??
+            const {},
+      );
     } on PlatformException {
-      return false;
+      return {
+        'notifications': false,
+        'notificationsCanAskAgain': false,
+        'notificationsNeedSettings': true,
+      };
     }
   }
 

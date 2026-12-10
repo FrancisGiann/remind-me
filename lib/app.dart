@@ -61,16 +61,16 @@ ThemeData buildTheme() {
         color: ink,
       ),
       titleMedium: TextStyle(
-        fontSize: 15,
+        fontSize: 16,
         height: 1.25,
         fontWeight: FontWeight.w600,
         color: ink,
       ),
-      bodyLarge: TextStyle(fontSize: 15, height: 1.4, color: ink),
-      bodyMedium: TextStyle(fontSize: 13, height: 1.4, color: ink),
-      bodySmall: TextStyle(fontSize: 11, height: 1.35, color: muted),
+      bodyLarge: TextStyle(fontSize: 16, height: 1.45, color: ink),
+      bodyMedium: TextStyle(fontSize: 14, height: 1.45, color: ink),
+      bodySmall: TextStyle(fontSize: 13, height: 1.4, color: muted),
       labelLarge: TextStyle(
-        fontSize: 13,
+        fontSize: 14,
         fontWeight: FontWeight.w600,
         letterSpacing: 0.1,
       ),
@@ -78,7 +78,7 @@ ThemeData buildTheme() {
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: const Color(0xFFF1F2EB),
-      hintStyle: const TextStyle(color: Color(0xFF8B938B), fontSize: 15),
+      hintStyle: const TextStyle(color: Color(0xFF68736A), fontSize: 16),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(16),
@@ -127,7 +127,7 @@ ThemeData buildTheme() {
       labelTextStyle: WidgetStateProperty.resolveWith(
         (states) => TextStyle(
           color: states.contains(WidgetState.selected) ? ink : muted,
-          fontSize: 11,
+          fontSize: 12,
           fontWeight: states.contains(WidgetState.selected)
               ? FontWeight.w600
               : FontWeight.w500,
@@ -138,18 +138,18 @@ ThemeData buildTheme() {
       style: FilledButton.styleFrom(
         backgroundColor: ink,
         foregroundColor: Colors.white,
-        minimumSize: const Size(0, 50),
+        minimumSize: const Size(0, 54),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(17)),
-        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         foregroundColor: ink,
-        minimumSize: const Size(0, 48),
+        minimumSize: const Size(0, 52),
         side: const BorderSide(color: line),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
       ),
     ),
     switchTheme: SwitchThemeData(
@@ -213,6 +213,319 @@ enum _Section { today, reminders, dates }
 
 enum _ExactChoice { approximate, paused, settings }
 
+class WelcomeScreen extends StatelessWidget {
+  const WelcomeScreen({
+    super.key,
+    required this.notificationsAllowed,
+    required this.canAskAgain,
+    required this.needsSettings,
+    required this.savedReminderCount,
+    required this.savedDateCount,
+    required this.reduceMotion,
+    required this.onEnableNotifications,
+    required this.onOpenSettings,
+    required this.onContinue,
+  });
+
+  final bool notificationsAllowed;
+  final bool canAskAgain;
+  final bool needsSettings;
+  final int savedReminderCount;
+  final int savedDateCount;
+  final bool reduceMotion;
+  final Future<void> Function() onEnableNotifications;
+  final Future<void> Function() onOpenSettings;
+  final Future<void> Function() onContinue;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasSavedData = savedReminderCount + savedDateCount > 0;
+    final actionLabel = notificationsAllowed
+        ? 'Continue to Remind Me'
+        : needsSettings
+        ? 'Open notification settings'
+        : canAskAgain
+        ? 'Enable notifications'
+        : 'Continue without notifications';
+    final action = notificationsAllowed || (!canAskAgain && !needsSettings)
+        ? onContinue
+        : needsSettings
+        ? onOpenSettings
+        : onEnableNotifications;
+
+    return Scaffold(
+      backgroundColor: paper,
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) => Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 520,
+                maxHeight: constraints.maxHeight,
+              ),
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 16, 24, 10),
+                    child: Row(
+                      children: [
+                        const BrandMark(size: 42),
+                        const SizedBox(width: 12),
+                        Text(
+                          'REMIND ME',
+                          style: Theme.of(context).textTheme.labelLarge
+                              ?.copyWith(
+                                letterSpacing: 1.4,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(24, 10, 24, 20),
+                      child: Column(
+                        children: [
+                          SizedBox(
+                            height: constraints.maxHeight > 700 ? 24 : 8,
+                          ),
+                          Center(
+                            child: Semantics(
+                              image: true,
+                              label: 'Notification bell and leaf',
+                              child: ExcludeSemantics(
+                                child: Container(
+                                  width: 104,
+                                  height: 104,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFE7EBDD),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: const Color(0xFFD8DECF),
+                                    ),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: const BrandMark(size: 72),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 25),
+                          Text(
+                            hasSavedData
+                                ? 'Your reminders are still here.'
+                                : 'Make space for the things that matter.',
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.displayMedium
+                                ?.copyWith(fontSize: 31, height: 1.08),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            hasSavedData
+                                ? 'Your reminders and dates stay on this device. Choose whether Remind Me can send alerts.'
+                                : 'Get a notification when a reminder or date is due. Remind Me only asks after you choose.',
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.bodyLarge
+                                ?.copyWith(color: muted, height: 1.45),
+                          ),
+                          if (hasSavedData) ...[
+                            const SizedBox(height: 20),
+                            _SavedDataNote(
+                              reminderCount: savedReminderCount,
+                              dateCount: savedDateCount,
+                            ),
+                          ],
+                          const SizedBox(height: 22),
+                          Container(
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: card,
+                              borderRadius: BorderRadius.circular(22),
+                              border: Border.all(color: line),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  notificationsAllowed
+                                      ? Icons.notifications_active_rounded
+                                      : Icons.notifications_none_rounded,
+                                  color: inkSoft,
+                                  size: 25,
+                                ),
+                                const SizedBox(width: 13),
+                                Expanded(
+                                  child: AnimatedSwitcher(
+                                    duration: reduceMotion
+                                        ? Duration.zero
+                                        : const Duration(milliseconds: 180),
+                                    child: Column(
+                                      key: ValueKey(
+                                        '$notificationsAllowed:$canAskAgain:$needsSettings',
+                                      ),
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          notificationsAllowed
+                                              ? 'Notifications are on'
+                                              : needsSettings
+                                              ? 'Allow notifications in Settings'
+                                              : canAskAgain
+                                              ? 'Get alerts when it matters'
+                                              : 'Notifications are off',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .titleMedium,
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          notificationsAllowed
+                                              ? 'You can change this later in Android settings.'
+                                              : needsSettings
+                                              ? 'Android has turned off the permission prompt. Open settings to allow alerts.'
+                                              : canAskAgain
+                                              ? 'Android will ask before Remind Me can show an alert.'
+                                              : 'You can still use the app and allow notifications later in settings.',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodyMedium
+                                              ?.copyWith(color: muted),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 10, 24, 18),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: action,
+                            icon: Icon(
+                              notificationsAllowed
+                                  ? Icons.arrow_forward_rounded
+                                  : needsSettings
+                                  ? Icons.settings_rounded
+                                  : canAskAgain
+                                  ? Icons.notifications_active_rounded
+                                  : Icons.arrow_forward_rounded,
+                            ),
+                            label: Text(actionLabel),
+                          ),
+                        ),
+                        if (!notificationsAllowed &&
+                            (canAskAgain || needsSettings)) ...[
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton(
+                              onPressed: onContinue,
+                              child: const Text(
+                                'Continue without notifications',
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 8),
+                        Text(
+                          'You can change notification access any time in Settings.',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SavedDataNote extends StatelessWidget {
+  const _SavedDataNote({required this.reminderCount, required this.dateCount});
+
+  final int reminderCount;
+  final int dateCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final reminders =
+        '$reminderCount ${reminderCount == 1 ? 'reminder' : 'reminders'}';
+    final dates = '$dateCount ${dateCount == 1 ? 'date' : 'dates'}';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+      decoration: BoxDecoration(
+        color: const Color(0xFFE9EFDF),
+        borderRadius: BorderRadius.circular(17),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.lock_outline_rounded, color: inkSoft, size: 21),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Text(
+              'This device has $reminders and $dates. They will be kept.',
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: inkSoft, fontWeight: FontWeight.w500),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class BrandMark extends StatelessWidget {
+  const BrandMark({super.key, this.size = 42});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(
+      color: ink,
+      borderRadius: BorderRadius.circular(size * .34),
+    ),
+    child: Stack(
+      alignment: Alignment.center,
+      children: [
+        Icon(Icons.notifications_active_rounded, color: lime, size: size * .58),
+        Positioned(
+          right: size * .18,
+          top: size * .17,
+          child: Container(
+            width: size * .11,
+            height: size * .11,
+            decoration: const BoxDecoration(
+              color: clay,
+              shape: BoxShape.circle,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 class RemindMeHome extends StatefulWidget {
   const RemindMeHome({super.key});
 
@@ -227,7 +540,10 @@ class _RemindMeHomeState extends State<RemindMeHome>
   List<DateEvent> _events = const [];
   List<Map<String, String>> _ringing = const [];
   bool _loading = true;
+  bool _setupComplete = false;
   bool _notificationsAllowed = true;
+  bool _notificationsCanAskAgain = false;
+  bool _notificationsNeedSettings = false;
   bool _exactAllowed = true;
   bool _showingExactSheet = false;
   bool _reduceMotion = false;
@@ -271,6 +587,7 @@ class _RemindMeHomeState extends State<RemindMeHome>
       NativeBridge.loadSchedule(),
       NativeBridge.permissions(),
       NativeBridge.activeAlarms(),
+      NativeBridge.setupComplete(),
     ]);
     try {
       final decoded = jsonDecode(loaded[0] as String) as Map<String, dynamic>;
@@ -284,6 +601,7 @@ class _RemindMeHomeState extends State<RemindMeHome>
           .map(DateEvent.fromJson)
           .toList();
       final activeAlarms = (loaded[2] as List<Map<String, String>>);
+      final setupComplete = loaded[3] as bool;
       final denied = reminders
           .where(
             (reminder) =>
@@ -298,13 +616,20 @@ class _RemindMeHomeState extends State<RemindMeHome>
         _reminders = reminders;
         _events = events;
         _ringing = activeAlarms;
+        _setupComplete = setupComplete;
         _notificationsAllowed = permissions['notifications'] == true;
+        _notificationsCanAskAgain =
+            permissions['notificationsCanAskAgain'] == true;
+        _notificationsNeedSettings =
+            permissions['notificationsNeedSettings'] == true;
         _exactAllowed = permissions['exactAlarms'] == true;
         _exactUnavailable = denied;
         _loading = false;
         _now = DateTime.now();
       });
-      if (checkExact && denied.isNotEmpty) _maybeShowExactChoice(denied);
+      if (checkExact && setupComplete && denied.isNotEmpty) {
+        _maybeShowExactChoice(denied);
+      }
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
@@ -336,6 +661,45 @@ class _RemindMeHomeState extends State<RemindMeHome>
       await _maybeShowExactChoice(denied);
     }
     return result;
+  }
+
+  Future<void> _completeSetup() async {
+    final saved = await NativeBridge.completeSetup();
+    if (!mounted) return;
+    if (!saved) {
+      _snack('Could not save setup. Please try again.');
+      return;
+    }
+    setState(() => _setupComplete = true);
+    await _load(checkExact: true);
+  }
+
+  Future<void> _requestNotificationsFromSetup() async {
+    final state = await NativeBridge.requestNotifications();
+    if (!mounted) return;
+    setState(() {
+      _notificationsAllowed = state['notifications'] == true;
+      _notificationsCanAskAgain = state['notificationsCanAskAgain'] == true;
+      _notificationsNeedSettings = state['notificationsNeedSettings'] == true;
+    });
+    if (_notificationsAllowed) await _completeSetup();
+  }
+
+  Future<void> _recoverNotifications() async {
+    if (_notificationsCanAskAgain) {
+      final state = await NativeBridge.requestNotifications();
+      if (!mounted) return;
+      setState(() {
+        _notificationsAllowed = state['notifications'] == true;
+        _notificationsCanAskAgain = state['notificationsCanAskAgain'] == true;
+        _notificationsNeedSettings = state['notificationsNeedSettings'] == true;
+      });
+      if (_notificationsAllowed) {
+        _snack('Notifications are on.');
+      }
+      return;
+    }
+    await NativeBridge.openNotificationSettings();
   }
 
   Future<void> _maybeShowExactChoice(
@@ -505,9 +869,7 @@ class _RemindMeHomeState extends State<RemindMeHome>
     );
     if (!mounted || action == null) return;
     if (action == 'notifications') {
-      await NativeBridge.requestNotifications();
       await NativeBridge.openNotificationSettings();
-      await _load();
     } else if (action == 'exact') {
       _promptedIds = null;
       await NativeBridge.openExactAlarmSettings();
@@ -541,6 +903,25 @@ class _RemindMeHomeState extends State<RemindMeHome>
 
   @override
   Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(
+        backgroundColor: paper,
+        body: Center(child: CircularProgressIndicator(color: ink)),
+      );
+    }
+    if (!_setupComplete) {
+      return WelcomeScreen(
+        notificationsAllowed: _notificationsAllowed,
+        canAskAgain: _notificationsCanAskAgain,
+        needsSettings: _notificationsNeedSettings,
+        savedReminderCount: _reminders.length,
+        savedDateCount: _events.length,
+        reduceMotion: _reduceMotion,
+        onEnableNotifications: _requestNotificationsFromSetup,
+        onOpenSettings: NativeBridge.openNotificationSettings,
+        onContinue: _completeSetup,
+      );
+    }
     return Scaffold(
       backgroundColor: paper,
       body: SafeArea(
@@ -548,15 +929,8 @@ class _RemindMeHomeState extends State<RemindMeHome>
         child: Column(
           children: [
             AppHeader(onSettings: _openSettings, now: _now),
-            if (!_notificationsAllowed &&
-                (_reminders.isNotEmpty ||
-                    _events.any((event) => event.advanceMinutes > 0)))
-              NotificationBanner(
-                onTap: () async {
-                  await NativeBridge.requestNotifications();
-                  await _load();
-                },
-              ),
+            if (!_notificationsAllowed)
+              NotificationBanner(onTap: _recoverNotifications),
             if (_exactUnavailable.isNotEmpty)
               ExactBanner(
                 count: _exactUnavailable.length,
@@ -657,36 +1031,7 @@ class AppHeader extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(22, 13, 16, 14),
     child: Row(
       children: [
-        Container(
-          width: 42,
-          height: 42,
-          decoration: BoxDecoration(
-            color: ink,
-            borderRadius: BorderRadius.circular(15),
-          ),
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              const Icon(
-                Icons.notifications_none_rounded,
-                color: Colors.white,
-                size: 23,
-              ),
-              Positioned(
-                right: 8,
-                top: 8,
-                child: Container(
-                  width: 6,
-                  height: 6,
-                  decoration: const BoxDecoration(
-                    color: lime,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
+        const BrandMark(size: 42),
         const SizedBox(width: 12),
         Expanded(
           child: Column(
@@ -695,7 +1040,7 @@ class AppHeader extends StatelessWidget {
               Text(
                 'REMIND ME',
                 style: Theme.of(context).textTheme.labelLarge
-                    ?.copyWith(fontSize: 11, letterSpacing: 1.3),
+                    ?.copyWith(fontSize: 13, letterSpacing: 1.2),
               ),
               const SizedBox(height: 2),
               Text(
@@ -1083,7 +1428,7 @@ class NextReminderCard extends StatelessWidget {
                     'NEXT REMINDER',
                     style: TextStyle(
                       color: Color(0xFFBCCDBE),
-                      fontSize: 10,
+                      fontSize: 12,
                       letterSpacing: 1.3,
                       fontWeight: FontWeight.w600,
                     ),
@@ -1256,7 +1601,7 @@ class ExactNeededCard extends StatelessWidget {
                 'Choose approximate timing or enable exact access.',
                 style: TextStyle(
                   color: Color(0xFFBDCCBD),
-                  fontSize: 11,
+                  fontSize: 13,
                   height: 1.35,
                 ),
               ),
@@ -1314,7 +1659,7 @@ class NoCadenceCard extends StatelessWidget {
                 'Change the interval or daily window.',
                 style: TextStyle(
                   color: Color(0xFFBDCCBD),
-                  fontSize: 11,
+                  fontSize: 13,
                   height: 1.35,
                 ),
               ),
@@ -1367,7 +1712,7 @@ class NextEventEmptyCard extends StatelessWidget {
                     'Next date',
                     style: TextStyle(
                       color: muted,
-                      fontSize: 11,
+                      fontSize: 13,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -1423,7 +1768,7 @@ class NextEventCard extends StatelessWidget {
                   'COMING UP',
                   style: TextStyle(
                     color: muted,
-                    fontSize: 9,
+                    fontSize: 13,
                     letterSpacing: 1.1,
                     fontWeight: FontWeight.w700,
                   ),
@@ -1444,7 +1789,7 @@ class NextEventCard extends StatelessWidget {
                   event.allDay
                       ? formatDate(next)
                       : '${formatDate(next)} · ${formatClock(next)}',
-                  style: const TextStyle(color: muted, fontSize: 11),
+                  style: const TextStyle(color: muted, fontSize: 13),
                 ),
               ],
             ),
@@ -1465,7 +1810,7 @@ class NextEventCard extends StatelessWidget {
               if (event.cycle != EventCycle.once)
                 Text(
                   event.cycle.name,
-                  style: const TextStyle(color: muted, fontSize: 10),
+                  style: const TextStyle(color: muted, fontSize: 12),
                 ),
             ],
           ),
@@ -1661,7 +2006,7 @@ class PageTitle extends StatelessWidget {
         eyebrow,
         style: const TextStyle(
           color: muted,
-          fontSize: 10,
+          fontSize: 12,
           fontWeight: FontWeight.w700,
           letterSpacing: 1.1,
         ),
@@ -1808,13 +2153,13 @@ class ReminderTile extends StatelessWidget {
                         color: exactUnavailable
                             ? const Color(0xFF8A6143)
                             : muted,
-                        fontSize: 11,
+                        fontSize: 13,
                       ),
                     ),
                     if (item.activeHours)
                       Text(
                         'Active ${formatMinute(item.windowStartMinute)}–${formatMinute(item.windowEndMinute)}',
-                        style: const TextStyle(color: muted, fontSize: 10),
+                        style: const TextStyle(color: muted, fontSize: 12),
                       ),
                   ],
                 ),
@@ -1915,7 +2260,7 @@ class CompactReminderRow extends StatelessWidget {
                       : next == null
                       ? 'No occurrence fits active hours'
                       : item.intervalLabel,
-                  style: const TextStyle(color: muted, fontSize: 10),
+                  style: const TextStyle(color: muted, fontSize: 12),
                 ),
               ],
             ),
@@ -1925,7 +2270,7 @@ class CompactReminderRow extends StatelessWidget {
               _countdownTo(next, now),
               style: const TextStyle(
                 color: inkSoft,
-                fontSize: 11,
+                fontSize: 13,
                 fontWeight: FontWeight.w600,
               ),
             )
@@ -1934,7 +2279,7 @@ class CompactReminderRow extends StatelessWidget {
               'No occurrence',
               style: TextStyle(
                 color: Color(0xFF8A6143),
-                fontSize: 10,
+                fontSize: 12,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -2003,13 +2348,13 @@ class EventTile extends StatelessWidget {
                           : item.allDay
                           ? formatDate(next)
                           : '${formatDate(next)} · ${formatClock(next)}',
-                      style: const TextStyle(color: muted, fontSize: 11),
+                      style: const TextStyle(color: muted, fontSize: 13),
                     ),
                     Text(
                       '${item.cycle.name} · ${item.countdown(now)}${item.advanceMinutes > 0 ? ' · advance alert' : ''}',
                       style: const TextStyle(
                         color: Color(0xFF8A6143),
-                        fontSize: 10,
+                        fontSize: 12,
                       ),
                     ),
                   ],
@@ -2081,14 +2426,14 @@ class CompactEventRow extends StatelessWidget {
               ),
               Text(
                 item.countdown(now),
-                style: const TextStyle(color: Color(0xFF8A6143), fontSize: 10),
+                style: const TextStyle(color: Color(0xFF8A6143), fontSize: 12),
               ),
             ],
           ),
         ),
         Text(
           item.nextAt(now) == null ? 'Passed' : formatDate(item.nextAt(now)!),
-          style: const TextStyle(color: muted, fontSize: 10),
+          style: const TextStyle(color: muted, fontSize: 12),
         ),
       ],
     ),
@@ -2127,7 +2472,7 @@ class CalendarNote extends StatelessWidget {
         Expanded(
           child: Text(
             'Monthly dates keep their original day and use the month’s last day when needed. A Feb 29 yearly date lands on Feb 28 in non-leap years, then returns to Feb 29.',
-            style: TextStyle(color: inkSoft, fontSize: 11, height: 1.45),
+            style: TextStyle(color: inkSoft, fontSize: 13, height: 1.45),
           ),
         ),
       ],
@@ -2313,7 +2658,7 @@ class SettingsSheet extends StatelessWidget {
               Expanded(
                 child: Text(
                   'Monthly dates use the last day of shorter months while keeping the original day anchor. Feb 29 yearly dates use Feb 28 in non-leap years.',
-                  style: TextStyle(color: inkSoft, fontSize: 11, height: 1.45),
+                  style: TextStyle(color: inkSoft, fontSize: 13, height: 1.45),
                 ),
               ),
             ],
@@ -2323,7 +2668,7 @@ class SettingsSheet extends StatelessWidget {
         const Center(
           child: Text(
             'All schedules stay on this device.',
-            style: TextStyle(color: muted, fontSize: 11),
+            style: TextStyle(color: muted, fontSize: 13),
           ),
         ),
       ],
@@ -2376,7 +2721,7 @@ class PermissionRow extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(
                     subtitle,
-                    style: const TextStyle(color: muted, fontSize: 10),
+                    style: const TextStyle(color: muted, fontSize: 12),
                   ),
                 ],
               ),
@@ -2498,43 +2843,87 @@ class _RingingSheetState extends State<RingingSheet> {
 }
 
 class SheetFrame extends StatelessWidget {
-  const SheetFrame({super.key, required this.child});
+  const SheetFrame({super.key, required this.child, this.footer});
   final Widget child;
+  final Widget? footer;
   @override
-  Widget build(BuildContext context) => Container(
-    constraints: BoxConstraints(
+  Widget build(BuildContext context) {
+    final constraints = BoxConstraints(
       maxHeight: MediaQuery.sizeOf(context).height * .88,
-    ),
-    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-    decoration: const BoxDecoration(
+    );
+    final decoration = const BoxDecoration(
       color: paper,
       borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
-    ),
-    child: SafeArea(
-      top: false,
-      child: SingleChildScrollView(
-        physics: const BouncingScrollPhysics(),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(22, 12, 22, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 35,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFD4D8CF),
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                ),
+    );
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+
+    if (footer == null) {
+      return Container(
+        constraints: constraints,
+        padding: EdgeInsets.only(bottom: bottomInset),
+        decoration: decoration,
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            physics: const BouncingScrollPhysics(),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(22, 12, 22, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [_SheetHandle(), const SizedBox(height: 19), child],
               ),
-              const SizedBox(height: 19),
-              child,
-            ],
+            ),
           ),
         ),
+      );
+    }
+
+    return Container(
+      constraints: constraints,
+      padding: EdgeInsets.only(bottom: bottomInset),
+      decoration: decoration,
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: _SheetHandle(),
+            ),
+            Flexible(
+              fit: FlexFit.loose,
+              child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 19, 22, 10),
+                  child: child,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 8, 22, 12),
+              child: footer,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SheetHandle extends StatelessWidget {
+  const _SheetHandle();
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Container(
+      width: 35,
+      height: 4,
+      decoration: BoxDecoration(
+        color: const Color(0xFFD4D8CF),
+        borderRadius: BorderRadius.circular(9),
       ),
     ),
   );
@@ -2571,7 +2960,7 @@ class SheetHeading extends StatelessWidget {
               eyebrow,
               style: const TextStyle(
                 color: muted,
-                fontSize: 9,
+                fontSize: 13,
                 letterSpacing: 1,
                 fontWeight: FontWeight.w700,
               ),

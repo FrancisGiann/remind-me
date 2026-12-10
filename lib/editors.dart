@@ -24,6 +24,9 @@ class _ReminderEditorState extends State<ReminderEditor> {
   late bool _active;
   String _unit = 'hours';
   String? _intervalError;
+  String? _windowError;
+  int _wizardStep = 0;
+  bool _advancedOptionsOpen = false;
 
   @override
   void initState() {
@@ -46,6 +49,8 @@ class _ReminderEditorState extends State<ReminderEditor> {
     _windowStart = item?.windowStartMinute ?? 8 * 60;
     _windowEnd = item?.windowEndMinute ?? 22 * 60;
     _active = item?.active ?? true;
+    _advancedOptionsOpen =
+        item != null && (item.exact || item.activeHours || !item.active);
     final minutes = item?.intervalMinutes;
     if (minutes == null) {
       _unit = 'hours';
@@ -72,11 +77,180 @@ class _ReminderEditorState extends State<ReminderEditor> {
   int? get _intervalMinutes {
     final value = int.tryParse(_amount.text.trim());
     if (value == null || value <= 0) return null;
-    return switch (_unit) {
-      'days' => value * 1440,
-      'hours' => value * 60,
-      _ => value,
+    final multiplier = switch (_unit) {
+      'days' => 1440,
+      'hours' => 60,
+      _ => 1,
     };
+    if (value > 525600 ~/ multiplier) return null;
+    return value * multiplier;
+  }
+
+  String get _intervalSummary {
+    final value = _amount.text.trim();
+    if (value.isEmpty) return 'a custom interval';
+    final unit = switch (_unit) {
+      'minutes' => int.tryParse(value) == 1 ? 'minute' : 'minutes',
+      'hours' => int.tryParse(value) == 1 ? 'hour' : 'hours',
+      _ => int.tryParse(value) == 1 ? 'day' : 'days',
+    };
+    return '$value $unit';
+  }
+
+  String get _advancedSummary => [
+    _exact ? 'Exact timing' : 'Approximate timing',
+    _activeHours
+        ? 'Active ${formatMinute(_windowStart)}–${formatMinute(_windowEnd)}'
+        : 'All day',
+    if (!_active) 'Paused',
+  ].join(' · ');
+
+  Widget _intervalControls() {
+    final amount = TextFormField(
+      controller: _amount,
+      keyboardType: TextInputType.number,
+      onChanged: (_) => setState(() => _intervalError = null),
+      decoration: InputDecoration(
+        hintText: '8',
+        errorText: _intervalError,
+        errorMaxLines: 2,
+      ),
+      validator: (value) =>
+          int.tryParse(value?.trim() ?? '') == null ? 'Enter a number.' : null,
+    );
+    final unit = SegmentedButton<String>(
+      segments: const [
+        ButtonSegment(value: 'minutes', label: Text('min')),
+        ButtonSegment(value: 'hours', label: Text('hr')),
+        ButtonSegment(value: 'days', label: Text('days')),
+      ],
+      selected: {_unit},
+      showSelectedIcon: false,
+      onSelectionChanged: (value) => setState(() {
+        _unit = value.first;
+        _intervalError = null;
+      }),
+      style: ButtonStyle(
+        visualDensity: VisualDensity.compact,
+        minimumSize: const WidgetStatePropertyAll(Size(0, 52)),
+        padding: const WidgetStatePropertyAll(
+          EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        ),
+        textStyle: const WidgetStatePropertyAll(
+          TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        ),
+        backgroundColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? const Color(0xFFE3E9D9)
+              : const Color(0xFFF1F2EB),
+        ),
+        side: WidgetStateProperty.all(BorderSide.none),
+      ),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stack =
+            constraints.maxWidth < 330 ||
+            MediaQuery.textScalerOf(context).scale(1) > 1.25;
+        if (stack) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [amount, const SizedBox(height: 9), unit],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: amount),
+            const SizedBox(width: 9),
+            Expanded(flex: 2, child: unit),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _startControls() => LayoutBuilder(
+    builder: (context, constraints) {
+      final stack =
+          constraints.maxWidth < 350 ||
+          MediaQuery.textScalerOf(context).scale(1) > 1.25;
+      final itemWidth = stack
+          ? constraints.maxWidth
+          : (constraints.maxWidth - 9) / 2;
+      return Wrap(
+        spacing: 9,
+        runSpacing: 9,
+        children: [
+          SizedBox(
+            width: itemWidth,
+            child: PickRow(
+              icon: Icons.calendar_today_rounded,
+              label: formatDate(_start),
+              onTap: _pickStartDate,
+            ),
+          ),
+          SizedBox(
+            width: itemWidth,
+            child: PickRow(
+              icon: Icons.schedule_rounded,
+              label: formatClock(_start),
+              onTap: _pickStartTime,
+            ),
+          ),
+        ],
+      );
+    },
+  );
+
+  Widget _deliveryChoices() => LayoutBuilder(
+    builder: (context, constraints) {
+      final stack =
+          constraints.maxWidth < 380 ||
+          MediaQuery.textScalerOf(context).scale(1) > 1.25;
+      final itemWidth = stack
+          ? constraints.maxWidth
+          : (constraints.maxWidth - 10) / 2;
+      return Wrap(
+        spacing: 10,
+        runSpacing: 10,
+        children: [
+          SizedBox(
+            width: itemWidth,
+            child: ModeChoice(
+              selected: _mode == ReminderMode.notification,
+              icon: Icons.notifications_none_rounded,
+              title: 'Notification',
+              subtitle: 'A single alert',
+              onTap: () => setState(() => _mode = ReminderMode.notification),
+            ),
+          ),
+          SizedBox(
+            width: itemWidth,
+            child: ModeChoice(
+              selected: _mode == ReminderMode.alarm,
+              icon: Icons.alarm_rounded,
+              title: 'Alarm',
+              subtitle: 'Rings until you act',
+              onTap: () => setState(() => _mode = ReminderMode.alarm),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+
+  void _continueToDelivery() {
+    if (!_formKey.currentState!.validate()) return;
+    final interval = _intervalMinutes;
+    if (interval == null || interval < 5 || interval > 525600) {
+      setState(
+        () => _intervalError = 'Choose an interval from 5 minutes to 365 days.',
+      );
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() => _wizardStep = 1);
   }
 
   Future<void> _pickStartDate() async {
@@ -139,13 +313,14 @@ class _ReminderEditorState extends State<ReminderEditor> {
       } else {
         _windowEnd = value;
       }
+      _windowError = null;
     });
   }
 
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
-    final interval = _intervalMinutes!;
-    if (interval < 5 || interval > 525600) {
+    final interval = _intervalMinutes;
+    if (interval == null || interval < 5 || interval > 525600) {
       setState(
         () => _intervalError =
             'Choose a repeat interval from 5 minutes to 365 days.',
@@ -153,10 +328,7 @@ class _ReminderEditorState extends State<ReminderEditor> {
       return;
     }
     if (_activeHours && _windowStart == _windowEnd) {
-      setState(
-        () => _intervalError =
-            'Choose different start and end times for active hours.',
-      );
+      setState(() => _windowError = 'Choose different start and end times.');
       return;
     }
     Navigator.pop(
@@ -178,8 +350,43 @@ class _ReminderEditorState extends State<ReminderEditor> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) => SheetFrame(
+  Widget _buildGuidedFlow() => SheetFrame(
+    footer: Row(
+      children: [
+        if (_wizardStep == 0) ...[
+          Expanded(
+            child: OutlinedButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: FilledButton.icon(
+              onPressed: _continueToDelivery,
+              icon: const Icon(Icons.arrow_forward_rounded),
+              label: const Text('Next'),
+            ),
+          ),
+        ] else ...[
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: () => setState(() => _wizardStep = 0),
+              icon: const Icon(Icons.arrow_back_rounded),
+              label: const Text('Back'),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: FilledButton.icon(
+              onPressed: _submit,
+              icon: const Icon(Icons.check_rounded),
+              label: const Text('Save reminder'),
+            ),
+          ),
+        ],
+      ],
+    ),
     child: Form(
       key: _formKey,
       child: Column(
@@ -187,13 +394,32 @@ class _ReminderEditorState extends State<ReminderEditor> {
         mainAxisSize: MainAxisSize.min,
         children: [
           SheetHeading(
-            icon: widget.initial == null
-                ? Icons.add_alarm_rounded
-                : Icons.edit_calendar_rounded,
-            eyebrow: widget.initial == null
-                ? 'REPEATING REMINDER'
-                : 'EDIT REMINDER',
-            title: widget.initial == null ? 'New reminder' : 'Edit reminder',
+            icon: Icons.add_alarm_rounded,
+            eyebrow: 'NEW REMINDER · STEP ${_wizardStep + 1} OF 2',
+            title: _wizardStep == 0 ? 'Set the rhythm' : 'Choose your alert',
+          ),
+          const SizedBox(height: 16),
+          _WizardProgress(currentStep: _wizardStep),
+          const SizedBox(height: 22),
+          if (_wizardStep == 0) ..._timingStep(),
+          if (_wizardStep == 1) ..._deliveryStep(),
+          const SizedBox(height: 12),
+        ],
+      ),
+    ),
+  );
+
+  Widget _buildEditingForm() => SheetFrame(
+    child: Form(
+      key: _formKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SheetHeading(
+            icon: Icons.edit_calendar_rounded,
+            eyebrow: 'EDIT REMINDER',
+            title: 'Edit reminder',
           ),
           const SizedBox(height: 19),
           const EditorLabel('REMIND ME TO'),
@@ -214,213 +440,380 @@ class _ReminderEditorState extends State<ReminderEditor> {
           const SizedBox(height: 17),
           const EditorLabel('REPEAT EVERY'),
           const SizedBox(height: 7),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: _amount,
-                  keyboardType: TextInputType.number,
-                  onChanged: (_) => setState(() => _intervalError = null),
-                  decoration: InputDecoration(
-                    hintText: '8',
-                    errorText: _intervalError,
-                    errorMaxLines: 2,
-                  ),
-                  validator: (value) =>
-                      int.tryParse(value?.trim() ?? '') == null
-                      ? 'Enter a number.'
-                      : null,
-                ),
-              ),
-              const SizedBox(width: 9),
-              Expanded(
-                flex: 2,
-                child: SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'minutes', label: Text('min')),
-                    ButtonSegment(value: 'hours', label: Text('hr')),
-                    ButtonSegment(value: 'days', label: Text('days')),
-                  ],
-                  selected: {_unit},
-                  showSelectedIcon: false,
-                  onSelectionChanged: (value) => setState(() {
-                    _unit = value.first;
-                    _intervalError = null;
-                  }),
-                  style: ButtonStyle(
-                    visualDensity: VisualDensity.compact,
-                    padding: const WidgetStatePropertyAll(
-                      EdgeInsets.symmetric(horizontal: 8, vertical: 13),
-                    ),
-                    textStyle: const WidgetStatePropertyAll(
-                      TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-                    ),
-                    backgroundColor: WidgetStateProperty.resolveWith(
-                      (states) => states.contains(WidgetState.selected)
-                          ? const Color(0xFFE3E9D9)
-                          : const Color(0xFFF1F2EB),
-                    ),
-                    side: WidgetStateProperty.all(BorderSide.none),
-                  ),
-                ),
-              ),
-            ],
-          ),
+          _intervalControls(),
           const SizedBox(height: 7),
           const Text(
             'Any whole-number interval · 5 minutes to 365 days.',
-            style: TextStyle(color: muted, fontSize: 10),
+            style: TextStyle(color: muted, fontSize: 12),
           ),
           const SizedBox(height: 17),
           const EditorLabel('STARTING FROM'),
           const SizedBox(height: 7),
-          Row(
-            children: [
-              Expanded(
-                child: PickRow(
-                  icon: Icons.calendar_today_rounded,
-                  label: formatDate(_start),
-                  onTap: _pickStartDate,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: PickRow(
-                  icon: Icons.schedule_rounded,
-                  label: formatClock(_start),
-                  onTap: _pickStartTime,
-                ),
-              ),
-            ],
-          ),
+          _startControls(),
           const SizedBox(height: 4),
           const Text(
             'Repeats stay anchored to this original start time, even when an occurrence falls outside active hours.',
-            style: TextStyle(color: muted, fontSize: 10, height: 1.4),
+            style: TextStyle(color: muted, fontSize: 12, height: 1.4),
           ),
           const SizedBox(height: 18),
           const EditorLabel('DELIVERY'),
           const SizedBox(height: 7),
-          Row(
-            children: [
-              Expanded(
-                child: ModeChoice(
-                  selected: _mode == ReminderMode.notification,
-                  icon: Icons.notifications_none_rounded,
-                  title: 'Notification',
-                  subtitle: 'Uses notification sound',
-                  onTap: () =>
-                      setState(() => _mode = ReminderMode.notification),
+          _deliveryChoices(),
+          const SizedBox(height: 13),
+          _MoreOptionsDisclosure(
+            expanded: _advancedOptionsOpen,
+            summary: _advancedSummary,
+            onTap: () =>
+                setState(() => _advancedOptionsOpen = !_advancedOptionsOpen),
+          ),
+          if (_advancedOptionsOpen) ...[
+            const SizedBox(height: 8),
+            SwitchSetting(
+              title: 'Exact timing',
+              subtitle: _exact
+                  ? 'Use Android exact alarms for this reminder.'
+                  : 'Approximate timing may be delayed by Android.',
+              value: _exact,
+              onChanged: (value) => setState(() => _exact = value),
+            ),
+            if (_exact)
+              const Padding(
+                padding: EdgeInsets.only(left: 15, right: 15, bottom: 2),
+                child: Text(
+                  'If Android has not granted exact access, choose approximate timing or leave this reminder paused.',
+                  style: TextStyle(color: muted, fontSize: 12, height: 1.4),
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ModeChoice(
-                  selected: _mode == ReminderMode.alarm,
-                  icon: Icons.alarm_rounded,
-                  title: 'Alarm',
-                  subtitle: 'Looping audio when allowed',
-                  onTap: () => setState(() => _mode = ReminderMode.alarm),
+            if (_mode == ReminderMode.alarm && !_exact)
+              const Padding(
+                padding: EdgeInsets.only(left: 15, right: 15, bottom: 2),
+                child: Text(
+                  'On Android 12+, approximate delivery uses an audible alarm notification; looping background audio needs exact access and may be blocked by Android.',
+                  style: TextStyle(color: muted, fontSize: 12, height: 1.4),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 3),
-          SwitchSetting(
-            title: 'Exact timing',
-            subtitle: _exact
-                ? 'Use Android exact alarms for this reminder.'
-                : 'Approximate timing may be delayed by Android.',
-            value: _exact,
-            onChanged: (value) => setState(() => _exact = value),
-          ),
-          if (_exact)
+            const SizedBox(height: 9),
+            SwitchSetting(
+              title: 'Active hours only',
+              subtitle: 'Skip alerts outside this daily window.',
+              value: _activeHours,
+              onChanged: (value) => setState(() {
+                _activeHours = value;
+                _windowError = null;
+              }),
+            ),
+            if (_activeHours)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 1, 14, 9),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: PickRow(
+                        icon: Icons.wb_twilight_rounded,
+                        label: formatMinute(_windowStart),
+                        onTap: () => _pickWindow(true),
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 8),
+                      child: Text(
+                        'to',
+                        style: TextStyle(color: muted, fontSize: 13),
+                      ),
+                    ),
+                    Expanded(
+                      child: PickRow(
+                        icon: Icons.nights_stay_outlined,
+                        label: formatMinute(_windowEnd),
+                        onTap: () => _pickWindow(false),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (_windowError != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 15, bottom: 6),
+                child: Text(
+                  _windowError!,
+                  style: const TextStyle(
+                    color: Color(0xFFB94D3C),
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            SwitchSetting(
+              title: 'Reminder is active',
+              subtitle: 'Pause it any time without deleting it.',
+              value: _active,
+              onChanged: (value) => setState(() => _active = value),
+            ),
+            const SizedBox(height: 2),
             const Padding(
-              padding: EdgeInsets.only(left: 15, right: 15, bottom: 2),
+              padding: EdgeInsets.only(left: 15),
               child: Text(
-                'If Android has not granted exact access, choose approximate timing or leave this reminder paused.',
-                style: TextStyle(color: muted, fontSize: 10, height: 1.4),
+                'Snooze from the notification for 10 minutes.',
+                style: TextStyle(color: muted, fontSize: 12),
               ),
             ),
-          if (_mode == ReminderMode.alarm && !_exact)
-            const Padding(
-              padding: EdgeInsets.only(left: 15, right: 15, bottom: 2),
-              child: Text(
-                'On Android 12+, approximate delivery uses an audible alarm notification; looping background audio needs exact access and may be blocked by Android.',
-                style: TextStyle(color: muted, fontSize: 10, height: 1.4),
-              ),
-            ),
-          const SizedBox(height: 9),
-          SwitchSetting(
-            title: 'Active hours only',
-            subtitle: 'Skip alerts outside this daily window.',
-            value: _activeHours,
-            onChanged: (value) => setState(() {
-              _activeHours = value;
-              _intervalError = null;
-            }),
-          ),
-          if (_activeHours)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 1, 14, 9),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: PickRow(
-                      icon: Icons.wb_twilight_rounded,
-                      label: formatMinute(_windowStart),
-                      onTap: () => _pickWindow(true),
-                    ),
-                  ),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 8),
-                    child: Text(
-                      'to',
-                      style: TextStyle(color: muted, fontSize: 11),
-                    ),
-                  ),
-                  Expanded(
-                    child: PickRow(
-                      icon: Icons.nights_stay_outlined,
-                      label: formatMinute(_windowEnd),
-                      onTap: () => _pickWindow(false),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          SwitchSetting(
-            title: 'Reminder is active',
-            subtitle: 'Pause it any time without deleting it.',
-            value: _active,
-            onChanged: (value) => setState(() => _active = value),
-          ),
-          const SizedBox(height: 2),
-          const Padding(
-            padding: EdgeInsets.only(left: 15),
-            child: Text(
-              'Snooze from the notification for 10 minutes.',
-              style: TextStyle(color: muted, fontSize: 10),
-            ),
-          ),
+          ],
           const SizedBox(height: 19),
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
               onPressed: _submit,
-              icon: Icon(
-                widget.initial == null
-                    ? Icons.add_rounded
-                    : Icons.check_rounded,
-              ),
-              label: Text(
-                widget.initial == null ? 'Save reminder' : 'Save changes',
-              ),
+              icon: Icon(Icons.check_rounded),
+              label: const Text('Save changes'),
             ),
           ),
           const SizedBox(height: 6),
         ],
+      ),
+    ),
+  );
+
+  List<Widget> _timingStep() => [
+    const EditorLabel('REMIND ME TO'),
+    const SizedBox(height: 7),
+    TextFormField(
+      controller: _title,
+      textCapitalization: TextCapitalization.sentences,
+      maxLength: 80,
+      decoration: const InputDecoration(
+        hintText: 'e.g. Take a stretch break',
+        counterText: '',
+      ),
+      validator: (value) => (value == null || value.trim().isEmpty)
+          ? 'Give this reminder a name.'
+          : null,
+    ),
+    const SizedBox(height: 19),
+    const EditorLabel('REPEAT EVERY'),
+    const SizedBox(height: 7),
+    _intervalControls(),
+    const SizedBox(height: 7),
+    const Text(
+      'From 5 minutes to 365 days. Each alert stays anchored to this start time.',
+      style: TextStyle(color: muted, fontSize: 13, height: 1.4),
+    ),
+    const SizedBox(height: 20),
+    const EditorLabel('STARTING FROM'),
+    const SizedBox(height: 7),
+    _startControls(),
+    const SizedBox(height: 6),
+    Text(
+      'Next: $_intervalSummary · starting ${formatDate(_start)} at ${formatClock(_start)}',
+      style: Theme.of(context).textTheme.bodyMedium
+          ?.copyWith(color: inkSoft, fontWeight: FontWeight.w500),
+    ),
+  ];
+
+  List<Widget> _deliveryStep() => [
+    Text(
+      'Choose how you want to hear from Remind Me.',
+      style: Theme.of(context).textTheme.bodyLarge?.copyWith(color: muted),
+    ),
+    const SizedBox(height: 16),
+    _deliveryChoices(),
+    const SizedBox(height: 17),
+    Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFE9EFDF),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.event_available_rounded, color: inkSoft, size: 22),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Text(
+              '${_title.text.trim().isEmpty ? 'Your reminder' : _title.text.trim()} · every $_intervalSummary, starting ${formatDate(_start)} at ${formatClock(_start)}.',
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: inkSoft, fontWeight: FontWeight.w500),
+            ),
+          ),
+        ],
+      ),
+    ),
+    const SizedBox(height: 16),
+    _MoreOptionsDisclosure(
+      expanded: _advancedOptionsOpen,
+      summary:
+          '${_exact ? 'Exact timing' : 'Approximate timing'} · ${_activeHours ? 'Active hours' : 'All day'}',
+      onTap: () => setState(() => _advancedOptionsOpen = !_advancedOptionsOpen),
+    ),
+    if (_advancedOptionsOpen) ...[
+      const SizedBox(height: 8),
+      SwitchSetting(
+        title: 'Exact timing',
+        subtitle: 'Ask Android to deliver as close to the set time as allowed.',
+        value: _exact,
+        onChanged: (value) => setState(() => _exact = value),
+      ),
+      if (_exact)
+        const Padding(
+          padding: EdgeInsets.only(left: 15, right: 15, bottom: 6),
+          child: Text(
+            'If exact access is unavailable, you can choose approximate timing or leave this reminder paused.',
+            style: TextStyle(color: muted, fontSize: 13, height: 1.4),
+          ),
+        ),
+      if (_mode == ReminderMode.alarm && !_exact)
+        const Padding(
+          padding: EdgeInsets.only(left: 15, right: 15, bottom: 6),
+          child: Text(
+            'Approximate alarms use an audible notification. Looping audio may be blocked by Android.',
+            style: TextStyle(color: muted, fontSize: 13, height: 1.4),
+          ),
+        ),
+      SwitchSetting(
+        title: 'Active hours only',
+        subtitle: 'Skip occurrences outside a daily window.',
+        value: _activeHours,
+        onChanged: (value) => setState(() {
+          _activeHours = value;
+          _windowError = null;
+        }),
+      ),
+      if (_activeHours)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(2, 2, 2, 10),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              PickRow(
+                icon: Icons.wb_twilight_rounded,
+                label: 'From ${formatMinute(_windowStart)}',
+                onTap: () => _pickWindow(true),
+              ),
+              PickRow(
+                icon: Icons.nights_stay_outlined,
+                label: 'Until ${formatMinute(_windowEnd)}',
+                onTap: () => _pickWindow(false),
+              ),
+            ],
+          ),
+        ),
+      if (_windowError != null)
+        Padding(
+          padding: const EdgeInsets.only(left: 4, top: 2),
+          child: Text(
+            _windowError!,
+            style: const TextStyle(color: Color(0xFFB94D3C), fontSize: 13),
+          ),
+        ),
+    ],
+  ];
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.initial == null ? _buildGuidedFlow() : _buildEditingForm();
+}
+
+class _WizardProgress extends StatelessWidget {
+  const _WizardProgress({required this.currentStep});
+
+  final int currentStep;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = currentStep == 0 ? 'Timing' : 'Delivery';
+    return Semantics(
+      label: 'Step ${currentStep + 1} of 2: $label',
+      child: ExcludeSemantics(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '1  Timing',
+                    style: Theme.of(context).textTheme.labelLarge
+                        ?.copyWith(color: currentStep == 0 ? ink : muted),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    '2  Delivery',
+                    textAlign: TextAlign.end,
+                    style: Theme.of(context).textTheme.labelLarge
+                        ?.copyWith(color: currentStep == 1 ? ink : muted),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(99),
+              child: LinearProgressIndicator(
+                value: currentStep == 0 ? .5 : 1,
+                minHeight: 6,
+                backgroundColor: const Color(0xFFE1E5DC),
+                color: ink,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MoreOptionsDisclosure extends StatelessWidget {
+  const _MoreOptionsDisclosure({
+    required this.expanded,
+    required this.summary,
+    required this.onTap,
+  });
+
+  final bool expanded;
+  final String summary;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    expanded: expanded,
+    label: 'More options. $summary',
+    child: Material(
+      color: card,
+      borderRadius: BorderRadius.circular(17),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(17),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
+          child: Row(
+            children: [
+              const Icon(Icons.tune_rounded, color: inkSoft, size: 21),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'More options',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(summary, style: Theme.of(context).textTheme.bodySmall),
+                  ],
+                ),
+              ),
+              Icon(
+                expanded
+                    ? Icons.expand_less_rounded
+                    : Icons.expand_more_rounded,
+                color: inkSoft,
+              ),
+            ],
+          ),
+        ),
       ),
     ),
   );
@@ -540,6 +933,141 @@ class _EventEditorState extends State<EventEditor> {
     );
   }
 
+  Widget _cycleChoices() => LayoutBuilder(
+    builder: (context, constraints) {
+      final stack =
+          constraints.maxWidth < 300 ||
+          MediaQuery.textScalerOf(context).scale(1) > 1.2;
+      final itemWidth = stack
+          ? constraints.maxWidth
+          : (constraints.maxWidth - 14) / 3;
+      return Wrap(
+        spacing: 7,
+        runSpacing: 7,
+        children: [
+          SizedBox(
+            width: itemWidth,
+            child: CycleChoice(
+              selected: _cycle == EventCycle.once,
+              icon: Icons.looks_one_outlined,
+              title: 'Once',
+              onTap: () => setState(() => _cycle = EventCycle.once),
+            ),
+          ),
+          SizedBox(
+            width: itemWidth,
+            child: CycleChoice(
+              selected: _cycle == EventCycle.monthly,
+              icon: Icons.calendar_month_outlined,
+              title: 'Monthly',
+              onTap: () => setState(() => _cycle = EventCycle.monthly),
+            ),
+          ),
+          SizedBox(
+            width: itemWidth,
+            child: CycleChoice(
+              selected: _cycle == EventCycle.yearly,
+              icon: Icons.cake_outlined,
+              title: 'Yearly',
+              onTap: () => setState(() => _cycle = EventCycle.yearly),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+
+  Widget _eventDateControls() => LayoutBuilder(
+    builder: (context, constraints) {
+      final stack =
+          constraints.maxWidth < 380 ||
+          MediaQuery.textScalerOf(context).scale(1) > 1.2;
+      final itemWidth = _allDay || stack
+          ? constraints.maxWidth
+          : (constraints.maxWidth - 8) / 2;
+      return Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          SizedBox(
+            width: itemWidth,
+            child: PickRow(
+              icon: Icons.calendar_today_rounded,
+              label: formatDate(_date),
+              onTap: _pickDate,
+            ),
+          ),
+          if (!_allDay)
+            SizedBox(
+              width: itemWidth,
+              child: PickRow(
+                icon: Icons.schedule_rounded,
+                label: formatClock(_date),
+                onTap: _pickTime,
+              ),
+            ),
+        ],
+      );
+    },
+  );
+
+  Widget _advanceControls() => LayoutBuilder(
+    builder: (context, constraints) {
+      final stack =
+          constraints.maxWidth < 380 ||
+          MediaQuery.textScalerOf(context).scale(1) > 1.2;
+      final amount = TextFormField(
+        controller: _advanceAmount,
+        keyboardType: TextInputType.number,
+        decoration: const InputDecoration(hintText: '1'),
+        validator: (value) =>
+            _advanceEnabled && (int.tryParse(value?.trim() ?? '') ?? 0) <= 0
+            ? 'Enter a positive number.'
+            : null,
+      );
+      final units = SegmentedButton<String>(
+        segments: const [
+          ButtonSegment(value: 'minutes', label: Text('min')),
+          ButtonSegment(value: 'hours', label: Text('hr')),
+          ButtonSegment(value: 'days', label: Text('days')),
+          ButtonSegment(value: 'weeks', label: Text('wk')),
+        ],
+        selected: {_advanceUnit},
+        showSelectedIcon: false,
+        onSelectionChanged: (value) =>
+            setState(() => _advanceUnit = value.first),
+        style: ButtonStyle(
+          visualDensity: VisualDensity.compact,
+          padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 6, vertical: 12),
+          ),
+          textStyle: const WidgetStatePropertyAll(
+            TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? const Color(0xFFE3E9D9)
+                : const Color(0xFFF1F2EB),
+          ),
+          side: WidgetStateProperty.all(BorderSide.none),
+        ),
+      );
+      if (stack) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [amount, const SizedBox(height: 9), units],
+        );
+      }
+      return Row(
+        children: [
+          Expanded(child: amount),
+          const SizedBox(width: 9),
+          Expanded(flex: 2, child: units),
+        ],
+      );
+    },
+  );
+
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
     final advance = _advanceEnabled ? _advanceMinutes : 0;
@@ -602,65 +1130,16 @@ class _EventEditorState extends State<EventEditor> {
           const SizedBox(height: 17),
           const EditorLabel('REPEATS'),
           const SizedBox(height: 7),
-          Row(
-            children: [
-              Expanded(
-                child: CycleChoice(
-                  selected: _cycle == EventCycle.once,
-                  icon: Icons.looks_one_outlined,
-                  title: 'Once',
-                  onTap: () => setState(() => _cycle = EventCycle.once),
-                ),
-              ),
-              const SizedBox(width: 7),
-              Expanded(
-                child: CycleChoice(
-                  selected: _cycle == EventCycle.monthly,
-                  icon: Icons.calendar_month_outlined,
-                  title: 'Monthly',
-                  onTap: () => setState(() => _cycle = EventCycle.monthly),
-                ),
-              ),
-              const SizedBox(width: 7),
-              Expanded(
-                child: CycleChoice(
-                  selected: _cycle == EventCycle.yearly,
-                  icon: Icons.cake_outlined,
-                  title: 'Yearly',
-                  onTap: () => setState(() => _cycle = EventCycle.yearly),
-                ),
-              ),
-            ],
-          ),
+          _cycleChoices(),
           const SizedBox(height: 18),
           const EditorLabel('WHEN'),
           const SizedBox(height: 7),
-          Row(
-            children: [
-              Expanded(
-                child: PickRow(
-                  icon: Icons.calendar_today_rounded,
-                  label: formatDate(_date),
-                  onTap: _pickDate,
-                ),
-              ),
-              if (!_allDay) ...[
-                const SizedBox(width: 8),
-                Expanded(
-                  child: PickRow(
-                    icon: Icons.schedule_rounded,
-                    label: formatClock(_date),
-                    onTap: _pickTime,
-                  ),
-                ),
-              ],
-            ],
-          ),
+          _eventDateControls(),
           const SizedBox(height: 5),
           if (_cycle != EventCycle.once)
             const Text(
               'The original day stays saved. Shorter months use their final date.',
-              style: TextStyle(color: muted, fontSize: 10, height: 1.4),
+              style: TextStyle(color: muted, fontSize: 12, height: 1.4),
             ),
           SwitchSetting(
             title: 'All day',
@@ -682,53 +1161,7 @@ class _EventEditorState extends State<EventEditor> {
           if (_advanceEnabled)
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 2, 14, 3),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextFormField(
-                      controller: _advanceAmount,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(hintText: '1'),
-                      validator: (value) =>
-                          _advanceEnabled &&
-                              (int.tryParse(value?.trim() ?? '') ?? 0) <= 0
-                          ? 'Enter a positive number.'
-                          : null,
-                    ),
-                  ),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    flex: 2,
-                    child: SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(value: 'minutes', label: Text('min')),
-                        ButtonSegment(value: 'hours', label: Text('hr')),
-                        ButtonSegment(value: 'days', label: Text('days')),
-                        ButtonSegment(value: 'weeks', label: Text('wk')),
-                      ],
-                      selected: {_advanceUnit},
-                      showSelectedIcon: false,
-                      onSelectionChanged: (value) =>
-                          setState(() => _advanceUnit = value.first),
-                      style: ButtonStyle(
-                        visualDensity: VisualDensity.compact,
-                        padding: const WidgetStatePropertyAll(
-                          EdgeInsets.symmetric(horizontal: 6, vertical: 12),
-                        ),
-                        textStyle: const WidgetStatePropertyAll(
-                          TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
-                        ),
-                        backgroundColor: WidgetStateProperty.resolveWith(
-                          (states) => states.contains(WidgetState.selected)
-                              ? const Color(0xFFE3E9D9)
-                              : const Color(0xFFF1F2EB),
-                        ),
-                        side: WidgetStateProperty.all(BorderSide.none),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+              child: _advanceControls(),
             ),
           const SizedBox(height: 18),
           SizedBox(
@@ -760,7 +1193,7 @@ class EditorLabel extends StatelessWidget {
     text,
     style: const TextStyle(
       color: muted,
-      fontSize: 9,
+      fontSize: 13,
       fontWeight: FontWeight.w700,
       letterSpacing: 1.05,
     ),
@@ -785,7 +1218,7 @@ class PickRow extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(15),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 13),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 15),
         child: Row(
           children: [
             Icon(icon, size: 17, color: inkSoft),
@@ -797,7 +1230,7 @@ class PickRow extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   color: ink,
-                  fontSize: 11,
+                  fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -854,16 +1287,16 @@ class ModeChoice extends StatelessWidget {
                     Text(
                       title,
                       style: const TextStyle(
-                        fontSize: 12,
+                        fontSize: 15,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       subtitle,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: muted, fontSize: 9),
+                      style: const TextStyle(color: muted, fontSize: 13),
                     ),
                   ],
                 ),
@@ -914,7 +1347,7 @@ class CycleChoice extends StatelessWidget {
               Text(
                 title,
                 style: const TextStyle(
-                  fontSize: 10,
+                  fontSize: 14,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -942,42 +1375,45 @@ class SwitchSetting extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
     label: title,
     value: value ? 'On' : 'Off',
-    child: Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: const TextStyle(
-                  color: ink,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: ink,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                style: const TextStyle(
-                  color: muted,
-                  fontSize: 10,
-                  height: 1.35,
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: const TextStyle(
+                    color: muted,
+                    fontSize: 13,
+                    height: 1.4,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-        const SizedBox(width: 7),
-        Switch.adaptive(
-          value: value,
-          onChanged: onChanged,
-          activeThumbColor: ink,
-          activeTrackColor: leaf,
-          inactiveThumbColor: Colors.white,
-          inactiveTrackColor: const Color(0xFFDDE0D8),
-        ),
-      ],
+          const SizedBox(width: 7),
+          Switch.adaptive(
+            value: value,
+            onChanged: onChanged,
+            activeThumbColor: ink,
+            activeTrackColor: leaf,
+            inactiveThumbColor: Colors.white,
+            inactiveTrackColor: const Color(0xFFDDE0D8),
+          ),
+        ],
+      ),
     ),
   );
 }
