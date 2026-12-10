@@ -1,0 +1,36 @@
+# Remind Me
+
+An offline-first Android reminder app built with Flutter and the Android SDK. Reminder data is stored on-device in private app storage. Android owns alarm delivery, notifications, reboot recovery, and the home-screen widget, so ordinary reminders do not depend on the Flutter screen staying open.
+
+## Build
+
+```sh
+flutter pub get
+flutter analyze
+flutter test
+flutter build apk --release
+```
+
+The APK is written to `build/app/outputs/flutter-apk/app-release.apk`. The generated Android Gradle configuration signs local release builds with the debug key for sideloading. Set up a private release key before publishing to an app store.
+
+## Reminder behavior
+
+- Intervals are custom values from 5 minutes to 365 days. Their cadence stays anchored to the chosen start instant. Active hours are checked using the device’s current local time; the start is included and the end is excluded. Windows that cross midnight are supported. Occurrences outside the window are skipped without moving the cadence anchor.
+- Notification delivery is the default. Alarm delivery plays a system alarm ringtone through a native foreground media service when Android allows it; it uses Android’s alarm audio attributes and does not bypass Do Not Disturb. Notifications provide independent snooze and dismiss actions. Snooze repeats after 10 minutes and still obeys the reminder’s active-hours window.
+- Exact timing is optional. If Android denies or revokes exact-alarm access, exact reminders are left unscheduled. Remind Me asks whether to use approximate timing or leave those reminders paused. It never silently changes exact schedules to approximate ones.
+- Android 12 and newer restrict starting foreground services from background inexact alarms. In that case an alarm reminder uses a high-priority alarm notification with sound and controls; Android may prevent looping background audio. The editor describes this before the user saves an approximate alarm. Notification permission and notification-channel settings can also prevent visible or audible alerts.
+- Reminder cadence is based on elapsed time from the saved start instant. When the device clock or time zone changes, Android reschedules pending alarms; active-hour checks then use the new local clock.
+
+## Dates and calendar rules
+
+Events can be one-time, monthly, or yearly, and all-day or timed. Timed events show remaining days until their date, then hours and minutes for events today. All-day events show “Today” on their date. Optional advance alerts can be set from 1 minute to 365 days before each occurrence.
+
+Recurring events keep their original calendar day as the anchor. A monthly event anchored on the 31st uses the last day of any shorter month, then returns to the 31st when available. A Feb 29 yearly event uses Feb 28 in non-leap years and returns to Feb 29 in leap years. Event dates and times are saved as local wall-clock values so a time-zone change retains the intended calendar date and local time.
+
+## Home-screen widget
+
+The Android widget displays the next deliverable active reminder and next upcoming event. It uses `RemoteViews` `Chronometer` countdowns, which Android home-screen hosts can update without waking the app each second. Launcher hosts can throttle or pause widget updates, so countdown display precision depends on the host. A single inexact daily refresh updates all-day date labels; reminder/event edits, delivery, boot, clock changes, and time-zone changes refresh the widget immediately.
+
+## Validation and visual evidence
+
+The Flutter domain tests cover anchored interval skipping, overnight active hours, short-month clamping, leap-day recurrence, and event countdown labels. The app was installed and launched on the available Android 15/API 35 emulator. Screenshots in `qa/evidence/` show the earlier UI wording and interval hint, before the final copy cleanup; the emulator stopped responding before updated screenshots or native alarm/widget flows could be captured. Alarm audio and third-party launcher widget rendering still need a physical-device check.
