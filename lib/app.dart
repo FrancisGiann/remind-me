@@ -602,12 +602,14 @@ class _RemindMeHomeState extends State<RemindMeHome>
           .toList();
       final activeAlarms = (loaded[2] as List<Map<String, String>>);
       final setupComplete = loaded[3] as bool;
+      final loadedAt = DateTime.now();
       final denied = reminders
           .where(
             (reminder) =>
                 reminder.active &&
                 reminder.exact &&
-                permissions['exactAlarms'] != true,
+                permissions['exactAlarms'] != true &&
+                reminder.nextAt(loadedAt) != null,
           )
           .map((reminder) => reminder.id)
           .toSet();
@@ -625,7 +627,7 @@ class _RemindMeHomeState extends State<RemindMeHome>
         _exactAllowed = permissions['exactAlarms'] == true;
         _exactUnavailable = denied;
         _loading = false;
-        _now = DateTime.now();
+        _now = loadedAt;
       });
       if (checkExact && setupComplete && denied.isNotEmpty) {
         _maybeShowExactChoice(denied);
@@ -1232,7 +1234,10 @@ class TodayPage extends StatelessWidget {
         reminderCandidates.where((entry) => entry.value != null).toList()
           ..sort((a, b) => a.value!.compareTo(b.value!));
     final noOccurrenceFits = reminderCandidates.any(
-      (entry) => entry.value == null,
+      (entry) => entry.value == null && entry.key.endDate == null,
+    );
+    final noAlertsRemain = reminderCandidates.any(
+      (entry) => entry.value == null && entry.key.endDate != null,
     );
     final future = events.where((item) => item.nextAt(now) != null).toList()
       ..sort((a, b) => a.nextAt(now)!.compareTo(b.nextAt(now)!));
@@ -1274,6 +1279,14 @@ class TodayPage extends StatelessWidget {
             ExactNeededCard(onTap: onReviewExact)
           else if (nextReminder == null && noOccurrenceFits)
             NoCadenceCard(onTap: onOpenReminders)
+          else if (nextReminder == null && noAlertsRemain)
+            EmptyNextCard(
+              icon: Icons.event_busy_outlined,
+              title: 'No alerts remaining',
+              description: 'Finished reminders stay in your list so you can edit their end date.',
+              buttonLabel: 'Review reminders',
+              onTap: onOpenReminders,
+            )
           else if (nextReminder == null)
             EmptyNextCard(
               icon: Icons.loop_rounded,
@@ -1458,7 +1471,7 @@ class NextReminderCard extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               Text(
-                '${reminder.intervalLabel}  ·  ${reminder.activeHours ? 'Active hours' : 'Any time'}',
+                '${reminder.intervalLabel}  ·  ${reminder.activeHours ? 'Active hours' : 'Any time'}${reminder.endDate == null ? '' : '  ·  Ends ${formatDate(reminder.endDate!)}'}',
                 style: const TextStyle(color: Color(0xFFBDCCBD), fontSize: 12),
               ),
               const SizedBox(height: 17),
@@ -1829,6 +1842,15 @@ String _countdownTo(DateTime at, DateTime now) {
   return '${duration.inMinutes.clamp(1, 59)}m';
 }
 
+String _reminderFinishedStatus(Reminder item, DateTime now) {
+  final endDate = item.endDate!;
+  if (item.isPastEndDate(now)) return 'Ended ${formatDate(endDate)}';
+  final endLabel = compareLocalDates(endDate, now) == 0
+      ? 'today'
+      : formatDate(endDate);
+  return 'No alerts left · ends $endLabel';
+}
+
 class SectionHeading extends StatelessWidget {
   const SectionHeading({
     super.key,
@@ -2147,7 +2169,9 @@ class ReminderTile extends StatelessWidget {
                           : !item.active
                           ? '${item.intervalLabel} · Paused'
                           : next == null
-                          ? 'No occurrence fits active hours'
+                          ? item.endDate != null
+                                ? _reminderFinishedStatus(item, now)
+                                : 'No occurrence fits active hours'
                           : '${item.intervalLabel} · ${_countdownTo(next, now)}',
                       style: TextStyle(
                         color: exactUnavailable
@@ -2159,6 +2183,11 @@ class ReminderTile extends StatelessWidget {
                     if (item.activeHours)
                       Text(
                         'Active ${formatMinute(item.windowStartMinute)}–${formatMinute(item.windowEndMinute)}',
+                        style: const TextStyle(color: muted, fontSize: 12),
+                      ),
+                    if (item.endDate != null && next != null)
+                      Text(
+                        'Ends ${formatDate(item.endDate!)}',
                         style: const TextStyle(color: muted, fontSize: 12),
                       ),
                   ],
@@ -2258,8 +2287,12 @@ class CompactReminderRow extends StatelessWidget {
                       : !item.active
                       ? 'Paused'
                       : next == null
-                      ? 'No occurrence fits active hours'
-                      : item.intervalLabel,
+                      ? item.endDate != null
+                            ? _reminderFinishedStatus(item, now)
+                            : 'No occurrence fits active hours'
+                      : item.endDate == null
+                      ? item.intervalLabel
+                      : '${item.intervalLabel} · Ends ${formatDate(item.endDate!)}',
                   style: const TextStyle(color: muted, fontSize: 12),
                 ),
               ],

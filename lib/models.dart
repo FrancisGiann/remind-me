@@ -14,6 +14,7 @@ class Reminder {
     required this.windowStartMinute,
     required this.windowEndMinute,
     required this.active,
+    this.endDate,
   });
 
   final String id;
@@ -26,6 +27,7 @@ class Reminder {
   final int windowStartMinute;
   final int windowEndMinute;
   final bool active;
+  final DateTime? endDate;
 
   Reminder copyWith({
     String? id,
@@ -38,6 +40,8 @@ class Reminder {
     int? windowStartMinute,
     int? windowEndMinute,
     bool? active,
+    DateTime? endDate,
+    bool clearEndDate = false,
   }) => Reminder(
     id: id ?? this.id,
     title: title ?? this.title,
@@ -49,6 +53,7 @@ class Reminder {
     windowStartMinute: windowStartMinute ?? this.windowStartMinute,
     windowEndMinute: windowEndMinute ?? this.windowEndMinute,
     active: active ?? this.active,
+    endDate: clearEndDate ? null : endDate ?? this.endDate,
   );
 
   factory Reminder.fromJson(Map<String, dynamic> json) => Reminder(
@@ -66,9 +71,10 @@ class Reminder {
     windowStartMinute: (json['windowStartMinute'] as num?)?.toInt() ?? 480,
     windowEndMinute: (json['windowEndMinute'] as num?)?.toInt() ?? 1320,
     active: json['active'] as bool? ?? true,
+    endDate: parseLocalDateIdentifier(json['endDate']),
   );
 
-  Map<String, Object> toJson() => {
+  Map<String, Object?> toJson() => {
     'id': id,
     'title': title,
     'intervalMinutes': intervalMinutes,
@@ -79,12 +85,16 @@ class Reminder {
     'windowStartMinute': windowStartMinute,
     'windowEndMinute': windowEndMinute,
     'active': active,
+    if (endDate != null) 'endDate': localDateIdentifier(endDate!),
   };
 
   String get intervalLabel => intervalText(intervalMinutes);
 
   DateTime? nextAt(DateTime now) {
     if (!active || intervalMinutes <= 0) return null;
+    if (endDate != null && compareLocalDates(endDate!, startAt) < 0) {
+      return null;
+    }
     final interval = Duration(minutes: intervalMinutes);
     final nowMs = now.millisecondsSinceEpoch;
     final startMs = startAt.millisecondsSinceEpoch;
@@ -92,12 +102,14 @@ class Reminder {
         ? 0
         : ((nowMs - startMs) ~/ interval.inMilliseconds) + 1;
     var candidate = startAt.add(interval * index);
+    if (!_withinEndDate(candidate)) return null;
     if (!activeHours) return candidate;
     final from = windowStartMinute.clamp(0, 1439);
     final until = windowEndMinute.clamp(0, 1439);
     if (from == until) return null;
     var currentIndex = index;
     for (var day = 0; day < 3660; day++) {
+      if (!_withinEndDate(candidate)) return null;
       final minute = candidate.hour * 60 + candidate.minute;
       final inside = from < until
           ? minute >= from && minute < until
@@ -123,6 +135,35 @@ class Reminder {
     }
     return null;
   }
+
+  bool _withinEndDate(DateTime date) =>
+      endDate == null || compareLocalDates(date, endDate!) <= 0;
+
+  bool isPastEndDate(DateTime now) =>
+      endDate != null && compareLocalDates(now, endDate!) > 0;
+}
+
+String localDateIdentifier(DateTime date) =>
+    '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+DateTime? parseLocalDateIdentifier(Object? value) {
+  if (value is! String) return null;
+  final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(value);
+  if (match == null) return null;
+  final year = int.parse(match.group(1)!);
+  final month = int.parse(match.group(2)!);
+  final day = int.parse(match.group(3)!);
+  final parsed = DateTime(year, month, day);
+  if (parsed.year != year || parsed.month != month || parsed.day != day) {
+    return null;
+  }
+  return parsed;
+}
+
+int compareLocalDates(DateTime left, DateTime right) {
+  final leftKey = left.year * 10000 + left.month * 100 + left.day;
+  final rightKey = right.year * 10000 + right.month * 100 + right.day;
+  return leftKey.compareTo(rightKey);
 }
 
 enum EventCycle { once, monthly, yearly }

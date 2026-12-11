@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remind_me/models.dart';
 
@@ -19,6 +21,103 @@ void main() {
 
       expect(item.nextAt(DateTime(2026, 1, 1, 16)), DateTime(2026, 1, 2, 9));
       expect(item.nextAt(DateTime(2026, 1, 1, 12)), DateTime(2026, 1, 1, 13));
+    });
+
+    test('an inclusive same-day end still allows same-day occurrences', () {
+      final item = Reminder(
+        id: 'course',
+        title: 'Reminder course',
+        intervalMinutes: 2 * 60,
+        startAt: DateTime(2026, 6, 1, 8),
+        endDate: DateTime(2026, 6, 1),
+        mode: ReminderMode.notification,
+        exact: false,
+        activeHours: false,
+        windowStartMinute: 480,
+        windowEndMinute: 1320,
+        active: true,
+      );
+
+      expect(item.nextAt(DateTime(2026, 6, 1, 7)), DateTime(2026, 6, 1, 8));
+      expect(item.nextAt(DateTime(2026, 6, 1, 8, 1)), DateTime(2026, 6, 1, 10));
+      expect(item.nextAt(DateTime(2026, 6, 1, 23)), isNull);
+    });
+
+    test('last date is eligible and the next calendar date is not', () {
+      final item = Reminder(
+        id: 'course',
+        title: 'Reminder course',
+        intervalMinutes: 12 * 60,
+        startAt: DateTime(2026, 6, 1, 8),
+        endDate: DateTime(2026, 6, 2),
+        mode: ReminderMode.notification,
+        exact: false,
+        activeHours: false,
+        windowStartMinute: 480,
+        windowEndMinute: 1320,
+        active: true,
+      );
+
+      expect(item.nextAt(DateTime(2026, 6, 2, 9)), DateTime(2026, 6, 2, 20));
+      expect(item.nextAt(DateTime(2026, 6, 2, 20, 1)), isNull);
+    });
+
+    test('missing legacy end date round-trips without changing cadence', () {
+      final legacy = Reminder(
+        id: 'legacy',
+        title: 'Legacy reminder',
+        intervalMinutes: 60,
+        startAt: DateTime(2026, 6, 1, 8),
+        mode: ReminderMode.notification,
+        exact: false,
+        activeHours: false,
+        windowStartMinute: 480,
+        windowEndMinute: 1320,
+        active: true,
+      ).toJson()..remove('endDate');
+      final restored = Reminder.fromJson(
+        jsonDecode(jsonEncode(legacy)) as Map<String, dynamic>,
+      );
+
+      expect(restored.endDate, isNull);
+      expect(
+        restored.nextAt(DateTime(2026, 6, 1, 9)),
+        DateTime(2026, 6, 1, 10),
+      );
+      expect(restored.toJson().containsKey('endDate'), isFalse);
+    });
+
+    test('date identifier stays local-calendar stable across DST', () {
+      final end = DateTime(2026, 3, 8);
+      final identifier = localDateIdentifier(end);
+      final restored = parseLocalDateIdentifier(identifier)!;
+
+      expect(identifier, '2026-03-08');
+      expect(restored.isUtc, isFalse);
+      expect(compareLocalDates(restored, end), 0);
+      expect(parseLocalDateIdentifier('2026-02-30'), isNull);
+    });
+
+    test('anchored cadence remains eligible through a local DST date', () {
+      final start = DateTime(2026, 3, 7, 20);
+      final item = Reminder(
+        id: 'dst-course',
+        title: 'Local date course',
+        intervalMinutes: 8 * 60,
+        startAt: start,
+        endDate: DateTime(2026, 3, 8),
+        mode: ReminderMode.notification,
+        exact: false,
+        activeHours: false,
+        windowStartMinute: 0,
+        windowEndMinute: 1439,
+        active: true,
+      );
+      final next = item.nextAt(start.add(const Duration(hours: 7)));
+
+      expect(next, start.add(const Duration(hours: 8)));
+      expect(localDateIdentifier(next!), '2026-03-08');
+      expect(item.nextAt(DateTime(2026, 3, 8, 22)), isNull);
     });
 
     test('supports active hours that cross midnight', () {

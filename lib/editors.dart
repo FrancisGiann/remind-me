@@ -16,6 +16,7 @@ class _ReminderEditorState extends State<ReminderEditor> {
   late final TextEditingController _title;
   late final TextEditingController _amount;
   late DateTime _start;
+  DateTime? _endDate;
   late ReminderMode _mode;
   late bool _exact;
   late bool _activeHours;
@@ -43,6 +44,7 @@ class _ReminderEditorState extends State<ReminderEditor> {
           suggestedStart.hour,
           suggestedStart.minute,
         );
+    _endDate = item?.endDate;
     _mode = item?.mode ?? ReminderMode.notification;
     _exact = item?.exact ?? false;
     _activeHours = item?.activeHours ?? false;
@@ -104,6 +106,9 @@ class _ReminderEditorState extends State<ReminderEditor> {
         : 'All day',
     if (!_active) 'Paused',
   ].join(' · ');
+
+  bool get _endDateInvalid =>
+      _endDate != null && compareLocalDates(_endDate!, _start) < 0;
 
   Widget _intervalControls() {
     final amount = TextFormField(
@@ -242,6 +247,7 @@ class _ReminderEditorState extends State<ReminderEditor> {
 
   void _continueToDelivery() {
     if (!_formKey.currentState!.validate()) return;
+    if (_endDateInvalid) return;
     final interval = _intervalMinutes;
     if (interval == null || interval < 5 || interval > 525600) {
       setState(
@@ -275,6 +281,87 @@ class _ReminderEditorState extends State<ReminderEditor> {
       ),
     );
   }
+
+  Future<void> _pickEndDate() async {
+    final firstDate = dateAtMidnight(_start);
+    final today = DateTime.now();
+    final suggestedLastDate = DateTime(today.year + 50, 12, 31);
+    final lastDate = compareLocalDates(firstDate, suggestedLastDate) > 0
+        ? firstDate
+        : suggestedLastDate;
+    final initialDate =
+        _endDate != null && compareLocalDates(_endDate!, firstDate) >= 0
+        ? dateAtMidnight(_endDate!)
+        : firstDate;
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: firstDate,
+      lastDate: lastDate,
+      helpText: 'LAST DAY TO REMIND',
+      cancelText: 'CANCEL',
+      confirmText: 'SET END DATE',
+    );
+    if (selected == null || !mounted) return;
+    setState(() => _endDate = dateAtMidnight(selected));
+  }
+
+  Widget _endDateControls() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const EditorLabel('ENDS (OPTIONAL)'),
+      const SizedBox(height: 7),
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final compact =
+              constraints.maxWidth < 350 ||
+              MediaQuery.textScalerOf(context).scale(1) > 1.2;
+          final pickerWidth = _endDate == null || compact
+              ? constraints.maxWidth
+              : constraints.maxWidth - 92;
+          return Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              SizedBox(
+                width: pickerWidth,
+                child: PickRow(
+                  icon: Icons.event_busy_outlined,
+                  label: _endDate == null
+                      ? 'No end date'
+                      : formatDate(_endDate!),
+                  onTap: _pickEndDate,
+                ),
+              ),
+              if (_endDate != null)
+                TextButton.icon(
+                  onPressed: () => setState(() => _endDate = null),
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  label: const Text('Remove'),
+                ),
+            ],
+          );
+        },
+      ),
+      if (_endDateInvalid)
+        const Padding(
+          padding: EdgeInsets.only(top: 6),
+          child: Text(
+            'End date must be the start date or later.',
+            style: TextStyle(color: Color(0xFFB94D3C), fontSize: 13),
+          ),
+        )
+      else if (_endDate != null)
+        const Padding(
+          padding: EdgeInsets.only(top: 5),
+          child: Text(
+            'The final calendar day is included.',
+            style: TextStyle(color: muted, fontSize: 12),
+          ),
+        ),
+    ],
+  );
 
   Future<void> _pickStartTime() async {
     final selected = await showTimePicker(
@@ -319,6 +406,7 @@ class _ReminderEditorState extends State<ReminderEditor> {
 
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
+    if (_endDateInvalid) return;
     final interval = _intervalMinutes;
     if (interval == null || interval < 5 || interval > 525600) {
       setState(
@@ -346,6 +434,7 @@ class _ReminderEditorState extends State<ReminderEditor> {
         windowStartMinute: _windowStart,
         windowEndMinute: _windowEnd,
         active: _active,
+        endDate: _endDate,
       ),
     );
   }
@@ -455,6 +544,8 @@ class _ReminderEditorState extends State<ReminderEditor> {
             'Repeats stay anchored to this original start time, even when an occurrence falls outside active hours.',
             style: TextStyle(color: muted, fontSize: 12, height: 1.4),
           ),
+          const SizedBox(height: 16),
+          _endDateControls(),
           const SizedBox(height: 18),
           const EditorLabel('DELIVERY'),
           const SizedBox(height: 7),
@@ -601,11 +692,18 @@ class _ReminderEditorState extends State<ReminderEditor> {
     const SizedBox(height: 7),
     _startControls(),
     const SizedBox(height: 6),
+    _endDateControls(),
+    const SizedBox(height: 12),
     Text(
       'Next: $_intervalSummary · starting ${formatDate(_start)} at ${formatClock(_start)}',
       style: Theme.of(context).textTheme.bodyMedium
           ?.copyWith(color: inkSoft, fontWeight: FontWeight.w500),
     ),
+    if (_endDate != null)
+      Text(
+        'Ends ${formatDate(_endDate!)} inclusive',
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: inkSoft),
+      ),
   ];
 
   List<Widget> _deliveryStep() => [
@@ -629,7 +727,7 @@ class _ReminderEditorState extends State<ReminderEditor> {
           const SizedBox(width: 11),
           Expanded(
             child: Text(
-              '${_title.text.trim().isEmpty ? 'Your reminder' : _title.text.trim()} · every $_intervalSummary, starting ${formatDate(_start)} at ${formatClock(_start)}.',
+              '${_title.text.trim().isEmpty ? 'Your reminder' : _title.text.trim()} · every $_intervalSummary, starting ${formatDate(_start)} at ${formatClock(_start)}${_endDate == null ? '' : ', through ${formatDate(_endDate!)} inclusive'}.',
               style: Theme.of(context).textTheme.bodyMedium
                   ?.copyWith(color: inkSoft, fontWeight: FontWeight.w500),
             ),

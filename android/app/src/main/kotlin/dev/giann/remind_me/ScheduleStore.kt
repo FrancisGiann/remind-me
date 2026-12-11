@@ -13,7 +13,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.GregorianCalendar
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.max
 
 internal object ScheduleStore {
@@ -37,7 +39,6 @@ internal object ScheduleStore {
             return mapOf("ok" to false, "error" to "Invalid schedule data", "exactDeniedIds" to emptyList<String>())
         }
         preferences(context).edit().putString(SCHEDULE, checked).apply()
-        reconcileActiveAlarms(context, JSONObject(checked))
         return sync(context)
     }
 
@@ -55,6 +56,7 @@ internal object ScheduleStore {
         val nextKeys = mutableListOf<String>()
         val planned = mutableListOf<AlarmSpec>()
         val now = System.currentTimeMillis()
+        reconcileActiveAlarms(context, schedule, now)
         val exactAllowed = Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()
         val reminderIds = mutableSetOf<String>()
 
@@ -102,7 +104,7 @@ internal object ScheduleStore {
                 continue
             }
             val at = snoozes.optLong(id, 0)
-            if (at <= now) {
+            if (at <= now || !isWithinEndDate(reminder, at)) {
                 iterator.remove()
                 continue
             }
@@ -176,7 +178,10 @@ internal object ScheduleStore {
                     sync(context)
                     return
                 }
-                if (!reminder.optBoolean("active", true) || !isWithinWindow(reminder, System.currentTimeMillis())) {
+                val deliveredAt = System.currentTimeMillis()
+                if (!reminder.optBoolean("active", true) ||
+                    !isWithinWindow(reminder, deliveredAt) ||
+                    !isWithinEndDate(reminder, deliveredAt)) {
                     if (kind == "snooze") removeSnooze(context, id)
                     sync(context)
                     return
@@ -209,7 +214,10 @@ internal object ScheduleStore {
     fun action(context: Context, id: String, snooze: Boolean): Boolean {
         val schedule = try { JSONObject(load(context)) } catch (_: Exception) { JSONObject(emptySchedule()) }
         val reminder = find(schedule.optJSONArray("reminders"), id)
-        if (snooze && reminder != null && reminder.optBoolean("active", true)) {
+        val canSnooze = snooze && reminder != null &&
+            reminder.optBoolean("active", true) &&
+            isWithinEndDate(reminder, System.currentTimeMillis())
+        if (canSnooze && reminder != null) {
             val exact = reminder.optBoolean("exact", false)
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val exactAllowed = Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()
@@ -223,19 +231,7 @@ internal object ScheduleStore {
         } else {
             removeSnooze(context, id)
         }
-        val activeAudio = readJsonObject(preferences(context).getString(ACTIVE, "{}"))
-        val fallback = readJsonObject(preferences(context).getString(FALLBACK, "{}"))
-        fallback.remove(id)
-        preferences(context).edit().putString(FALLBACK, fallback.toString()).apply()
-        if (activeAudio.has(id)) {
-            activeAudio.remove(id)
-            preferences(context).edit().putString(ACTIVE, activeAudio.toString()).apply()
-            context.startForegroundServiceCompat(Intent(context, AlarmAudioService::class.java).apply {
-                action = AlarmAudioService.ACTION_STOP
-                putExtra("id", id)
-            })
-        }
-        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(id.hashCode())
+        stopActiveAlarm(context, id, clearSnooze = !canSnooze)
         sync(context)
         return true
     }
@@ -258,14 +254,48 @@ internal object ScheduleStore {
         sync(context)
     }
 
-    private fun reconcileActiveAlarms(context: Context, schedule: JSONObject) {
+    private fun reconcileActiveAlarms(context: Context, schedule: JSONObject, now: Long) {
         val active = readJsonObject(preferences(context).getString(ACTIVE, "{}"))
         val fallback = readJsonObject(preferences(context).getString(FALLBACK, "{}"))
         val ids = (active.keys().asSequence() + fallback.keys().asSequence()).toSet()
         for (id in ids) {
             val reminder = find(schedule.optJSONArray("reminders"), id)
-            if (reminder == null || !reminder.optBoolean("active", true) || reminder.optString("mode", "notification") != "alarm") {
-                action(context, id, false)
+            if (reminder == null || !reminder.optBoolean("active", true) ||
+                reminder.optString("mode", "notification") != "alarm" ||
+                !isWithinEndDate(reminder, now)) {
+                stopActiveAlarm(context, id)
+            }
+        }
+    }
+
+    private fun stopActiveAlarm(context: Context, id: String, clearSnooze: Boolean = true) {
+        val prefs = preferences(context)
+        val active = readJsonObject(prefs.getString(ACTIVE, "{}"))
+        val fallback = readJsonObject(prefs.getString(FALLBACK, "{}"))
+        val wasActive = active.has(id)
+        active.remove(id)
+        fallback.remove(id)
+        val edit = prefs.edit()
+            .putString(ACTIVE, active.toString())
+            .putString(FALLBACK, fallback.toString())
+        if (clearSnooze) {
+            val snoozes = readJsonObject(prefs.getString(SNOOZES, "{}"))
+            snoozes.remove(id)
+            edit.putString(SNOOZES, snoozes.toString())
+        }
+        edit.apply()
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .cancel(id.hashCode())
+        if (wasActive) {
+            try {
+                context.startForegroundServiceCompat(
+                    Intent(context, AlarmAudioService::class.java).apply {
+                        action = AlarmAudioService.ACTION_STOP
+                        putExtra("id", id)
+                    },
+                )
+            } catch (_: Exception) {
+                context.stopService(Intent(context, AlarmAudioService::class.java))
             }
         }
     }
@@ -311,9 +341,10 @@ internal object ScheduleStore {
     internal fun nextReminderAt(item: JSONObject, now: Long): Long? {
         val start = item.optLong("startAt", 0)
         val interval = item.optLong("intervalMinutes", 0) * 60_000L
-        if (start <= 0 || interval <= 0) return null
+        if (start <= 0 || interval <= 0 || !hasValidEndDate(item, start)) return null
         val index = if (now < start) 0L else (now - start) / interval + 1L
         var candidate = start + index * interval
+        if (!isWithinEndDate(item, candidate)) return null
         val activeHours = item.optBoolean("activeHours", false)
         if (!activeHours) return candidate
         val from = item.optInt("windowStartMinute", 0).coerceIn(0, 1439)
@@ -321,6 +352,7 @@ internal object ScheduleStore {
         if (from == until) return null
         var currentIndex = index
         repeat(3660) {
+            if (!isWithinEndDate(item, candidate)) return null
             val local = Calendar.getInstance().apply { timeInMillis = candidate }
             val minute = local.get(Calendar.HOUR_OF_DAY) * 60 + local.get(Calendar.MINUTE)
             val inside = if (from < until) minute >= from && minute < until else minute >= from || minute < until
@@ -340,6 +372,51 @@ internal object ScheduleStore {
             candidate = start + currentIndex * interval
         }
         return null
+    }
+
+    private fun hasValidEndDate(item: JSONObject, startAt: Long): Boolean {
+        val raw = item.opt("endDate")
+        if (raw == null || raw == JSONObject.NULL) return true
+        val endDate = raw as? String ?: return false
+        return isValidLocalDateIdentifier(endDate) && endDate >= localDateIdentifier(startAt)
+    }
+
+    private fun isWithinEndDate(item: JSONObject, at: Long): Boolean {
+        val startAt = item.optLong("startAt", 0)
+        if (startAt <= 0 || !hasValidEndDate(item, startAt)) return false
+        val endDate = item.opt("endDate") as? String ?: return true
+        return localDateIdentifier(at) <= endDate
+    }
+
+    private fun localDateIdentifier(at: Long): String {
+        val calendar = Calendar.getInstance().apply { timeInMillis = at }
+        return String.format(
+            Locale.ROOT,
+            "%04d-%02d-%02d",
+            calendar.get(Calendar.YEAR),
+            calendar.get(Calendar.MONTH) + 1,
+            calendar.get(Calendar.DAY_OF_MONTH),
+        )
+    }
+
+    private fun isValidLocalDateIdentifier(value: String): Boolean {
+        if (!value.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) return false
+        val year = value.substring(0, 4).toIntOrNull() ?: return false
+        val month = value.substring(5, 7).toIntOrNull() ?: return false
+        val day = value.substring(8, 10).toIntOrNull() ?: return false
+        if (year !in 1..9999) return false
+        val calendar = GregorianCalendar(TimeZone.getTimeZone("UTC"), Locale.ROOT).apply {
+            isLenient = false
+            clear()
+            set(year, month - 1, day, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return try {
+            calendar.timeInMillis
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun isWithinWindow(item: JSONObject, at: Long): Boolean {
@@ -571,6 +648,9 @@ internal object ScheduleStore {
             }
             if (item.optLong("startAt", 0) <= 0 || item.optInt("intervalMinutes", 0) !in 5..525_600) {
                 throw IllegalArgumentException("Invalid reminder timing")
+            }
+            if (!hasValidEndDate(item, item.optLong("startAt", 0))) {
+                throw IllegalArgumentException("Invalid reminder end date")
             }
             if (item.optString("mode", "notification") !in setOf("notification", "alarm")) {
                 throw IllegalArgumentException("Invalid delivery mode")
