@@ -42,6 +42,14 @@
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/reminder_widget_info" />
         </receiver>
+        <receiver android:name=".NextReminderWidgetProvider" android:exported="true" android:label="@string/widget_reminder_label">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/next_reminder_widget_info" />
+        </receiver>
+        <receiver android:name=".EventCountdownWidgetProvider" android:exported="true" android:label="@string/widget_event_label">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/event_widget_info" />
+        </receiver>
         <receiver android:name=".WidgetRefreshReceiver" android:exported="false" />
         <service
             android:name=".AlarmAudioService"

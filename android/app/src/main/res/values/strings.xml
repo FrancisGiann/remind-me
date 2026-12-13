@@ -1,4 +1,9 @@
 <resources>
     <string name="app_name">Remind Me</string>
-    <string name="widget_label">Remind Me</string>
+    <string name="widget_label">At a Glance</string>
+    <string name="widget_reminder_label">Next Reminder</string>
+    <string name="widget_event_label">Event Countdown</string>
+    <string name="widget_combined_description">See your next reminder and upcoming date at a glance.</string>
+    <string name="widget_reminder_description">See the next reminder time and its title.</string>
+    <string name="widget_event_description">Count down to your next saved date.</string>
 </resources>

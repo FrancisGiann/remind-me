@@ -340,7 +340,7 @@ internal object ScheduleStore {
         }
     }
 
-    fun updateWidget(context: Context) = ReminderWidgetProvider.updateAll(context)
+    fun updateWidget(context: Context) = WidgetContent.updateAll(context)
 
     fun emptySchedule() = """{"version":1,"reminders":[],"events":[]}"""
 

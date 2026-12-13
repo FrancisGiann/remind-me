@@ -1,0 +1,14 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center_vertical"
+    android:padding="20dp"
+    android:background="@drawable/widget_background">
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="UP NEXT" android:textColor="#626965" android:textSize="11sp" android:fontFamily="sans-serif-medium" android:letterSpacing="0.14" />
+    <TextView android:id="@+id/event_countdown" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:layout_marginTop="3dp" android:text="10 days" android:textColor="#141816" android:textSize="46sp" android:fontFamily="sans-serif-medium" />
+    <Chronometer android:id="@+id/event_today_countdown" android:layout_width="match_parent" android:layout_height="wrap_content" android:format="%s" android:textColor="#141816" android:textSize="46sp" android:fontFamily="sans-serif-medium" android:visibility="gone" />
+    <TextView android:id="@+id/event_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="2" android:text="until Our monthsary" android:textColor="#141816" android:textSize="24sp" />
+    <TextView android:id="@+id/event_detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="2" android:layout_marginTop="10dp" android:text="Mar 22 · All day" android:textColor="#626965" android:textSize="15sp" />
+</LinearLayout>
