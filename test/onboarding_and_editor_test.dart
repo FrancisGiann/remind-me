@@ -19,8 +19,32 @@ class _NativeState {
   int notificationRequests = 0;
   int setupCompletions = 0;
   final List<String> calls = [];
+  final List<String> channelSettings = [];
   final List<Map<String, dynamic>> reminders = [];
   final List<Map<String, dynamic>> dates = [];
+  final Map<String, dynamic> notificationChannels = {
+    'reminders': {
+      'enabled': true,
+      'headsUp': true,
+      'sound': true,
+      'vibration': true,
+      'importance': 4,
+    },
+    'alarmAlerts': {
+      'enabled': true,
+      'headsUp': true,
+      'sound': true,
+      'vibration': true,
+      'importance': 4,
+    },
+    'alarmControls': {
+      'enabled': true,
+      'headsUp': true,
+      'sound': false,
+      'vibration': false,
+      'importance': 4,
+    },
+  };
 
   Future<Object?> handle(MethodCall call) async {
     calls.add(call.method);
@@ -39,6 +63,7 @@ class _NativeState {
           'notificationsCanAskAgain': canAskAgain,
           'notificationsNeedSettings': needsSettings,
           'exactAlarms': true,
+          'notificationChannels': notificationChannels,
         };
       case 'activeAlarms':
         return <Map<String, String>>[];
@@ -70,6 +95,13 @@ class _NativeState {
           'exactDeniedIds': <String>[],
         };
       case 'openNotificationSettings':
+        return true;
+      case 'openNotificationChannelSettings':
+        channelSettings.add(
+          (call.arguments as Map<Object?, Object?>)['channel']! as String,
+        );
+        return true;
+      case 'openExactAlarmSettings':
         return true;
       default:
         throw PlatformException(code: 'not_implemented');
@@ -210,6 +242,23 @@ void main() {
     expect(native.setupComplete, isFalse);
   });
 
+  testWidgets('settings open each notification channel directly', (tester) async {
+    native.setupComplete = true;
+    native.notificationsAllowed = true;
+
+    await tester.pumpWidget(const RemindMeApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Reminder alerts'), findsOneWidget);
+    expect(find.text('Alarm fallback alerts'), findsOneWidget);
+    expect(find.text('Ringing controls'), findsOneWidget);
+    await tester.tap(find.text('Alarm fallback alerts'));
+    await tester.pumpAndSettle();
+    expect(native.channelSettings, ['alarmAlerts']);
+  });
+
   testWidgets('new reminders disclose advanced options in a guided flow', (
     tester,
   ) async {
@@ -286,6 +335,101 @@ void main() {
     expect(savedReminder, isA<Reminder>());
     expect((savedReminder as Reminder).intervalMinutes, 480);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('choosing Alarm recommends exact timing and offers its settings', (
+    tester,
+  ) async {
+    Reminder? savedReminder;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () async {
+                  savedReminder = await showModalBottomSheet<Reminder>(
+                    context: context,
+                    isScrollControlled: true,
+                    builder: (_) => const ReminderEditor(exactAllowed: false),
+                  );
+                },
+                child: const Text('Create'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).at(0), 'Medication');
+    await tester.enterText(find.byType(TextFormField).at(1), '8');
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Alarm'));
+    await tester.pumpAndSettle();
+    expect(find.text('Exact timing · All day'), findsOneWidget);
+    expect(find.text('Enable exact alarm access'), findsOneWidget);
+    await tester.tap(find.text('Enable exact alarm access'));
+    await tester.pumpAndSettle();
+    expect(native.calls, contains('openExactAlarmSettings'));
+
+    await tester.tap(find.text('Save reminder'));
+    await tester.pumpAndSettle();
+    expect(savedReminder, isNotNull);
+    expect(savedReminder!.mode, ReminderMode.alarm);
+    expect(savedReminder!.exact, isTrue);
+  });
+
+  testWidgets('an explicit approximate Alarm choice is retained', (
+    tester,
+  ) async {
+    Reminder? savedReminder;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () async {
+                  savedReminder = await showModalBottomSheet<Reminder>(
+                    context: context,
+                    isScrollControlled: true,
+                    builder: (_) => const ReminderEditor(),
+                  );
+                },
+                child: const Text('Create'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).at(0), 'Water break');
+    await tester.enterText(find.byType(TextFormField).at(1), '8');
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Alarm'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('More options'));
+    await tester.tap(find.text('More options'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byType(Switch).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Switch).first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Approximate timing uses a single audible alert'), findsOneWidget);
+
+    await tester.tap(find.text('Save reminder'));
+    await tester.pumpAndSettle();
+    expect(savedReminder!.mode, ReminderMode.alarm);
+    expect(savedReminder!.exact, isFalse);
   });
 
   testWidgets('event editor reflows time and advance controls at large text', (

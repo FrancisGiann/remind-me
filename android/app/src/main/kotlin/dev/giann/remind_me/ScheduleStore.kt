@@ -6,6 +6,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
@@ -19,11 +21,17 @@ import java.util.TimeZone
 import kotlin.math.max
 
 internal object ScheduleStore {
-    private data class AlarmSpec(val key: String, val at: Long, val exact: Boolean)
+    private data class AlarmSpec(
+        val key: String,
+        val at: Long,
+        val exact: Boolean,
+        val deliveryType: String,
+    )
 
     private const val PREFS = "remind_me_store"
     private const val SCHEDULE = "schedule_json"
     private const val KEYS = "scheduled_keys"
+    private const val SCHEDULED_TYPES = "scheduled_types_json"
     private const val SNOOZES = "snoozes_json"
     private const val ACTIVE = "active_alarms_json"
     private const val FALLBACK = "fallback_alarms_json"
@@ -44,6 +52,7 @@ internal object ScheduleStore {
 
     @Synchronized
     fun sync(context: Context): Map<String, Any> {
+        ensureChannels(context)
         val prefs = preferences(context)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val priorKeys = readStringArray(prefs.getString(KEYS, "[]"))
@@ -71,7 +80,7 @@ internal object ScheduleStore {
                 denied.add(id)
                 continue
             }
-            planned.add(AlarmSpec("reminder:$id", nextAt, exact))
+            planned.add(AlarmSpec("reminder:$id", nextAt, exact, reminderDeliveryType(item)))
             nextKeys.add("reminder:$id")
         }
 
@@ -88,7 +97,7 @@ internal object ScheduleStore {
                 denied.add("event:$id")
                 continue
             }
-            planned.add(AlarmSpec("event:$id", alertAt, exact))
+            planned.add(AlarmSpec("event:$id", alertAt, exact, if (exact) TYPE_EXACT else TYPE_APPROXIMATE))
             nextKeys.add("event:$id")
         }
 
@@ -113,7 +122,7 @@ internal object ScheduleStore {
                 denied.add(id)
                 continue
             }
-            planned.add(AlarmSpec("snooze:$id", at, exact))
+            planned.add(AlarmSpec("snooze:$id", at, exact, reminderDeliveryType(reminder)))
             nextKeys.add("snooze:$id")
         }
         prefs.edit()
@@ -121,19 +130,25 @@ internal object ScheduleStore {
             .putString(SNOOZES, snoozes.toString())
             .apply()
         val scheduledKeys = mutableListOf<String>()
+        val scheduledTypes = JSONObject()
         planned.forEach { spec ->
-            if (schedule(context, spec.key, spec.at, spec.exact)) {
+            if (schedule(context, spec)) {
                 scheduledKeys.add(spec.key)
+                scheduledTypes.put(spec.key, spec.deliveryType)
             } else if (spec.exact) {
                 denied.add(spec.key.substringAfter(':'))
             }
         }
-        prefs.edit().putString(KEYS, JSONArray(scheduledKeys).toString()).apply()
+        prefs.edit()
+            .putString(KEYS, JSONArray(scheduledKeys).toString())
+            .putString(SCHEDULED_TYPES, scheduledTypes.toString())
+            .apply()
         updateWidget(context)
         return mapOf(
             "ok" to true,
             "exactAllowed" to exactAllowed,
             "notificationsAllowed" to notificationsAllowed(context),
+            "notificationChannels" to notificationChannelState(context),
             "exactDeniedIds" to denied,
             "scheduledCount" to scheduledKeys.size,
             "reminderCount" to reminderIds.size
@@ -141,10 +156,29 @@ internal object ScheduleStore {
     }
 
     fun permissionState(context: Context): Map<String, Boolean> {
+        ensureChannels(context)
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         return mapOf(
             "notifications" to notificationsAllowed(context),
             "exactAlarms" to (Build.VERSION.SDK_INT < 31 || manager.canScheduleExactAlarms())
+        )
+    }
+
+    fun notificationChannelState(context: Context): Map<String, Map<String, Any>> {
+        ensureChannels(context)
+        val globallyEnabled = notificationsAllowed(context)
+        if (Build.VERSION.SDK_INT < 26) {
+            return mapOf(
+                "reminders" to legacyChannelState(globallyEnabled),
+                "alarmAlerts" to legacyChannelState(globallyEnabled),
+                "alarmControls" to legacyChannelState(globallyEnabled),
+            )
+        }
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        return mapOf(
+            "reminders" to channelState(manager.getNotificationChannel(CHANNEL_REMINDERS), globallyEnabled),
+            "alarmAlerts" to channelState(manager.getNotificationChannel(CHANNEL_ALARM), globallyEnabled),
+            "alarmControls" to channelState(manager.getNotificationChannel(CHANNEL_ALARM_CONTROLS), globallyEnabled),
         )
     }
 
@@ -167,7 +201,7 @@ internal object ScheduleStore {
     }
 
     @Synchronized
-    fun handleDelivery(context: Context, key: String) {
+    fun handleDelivery(context: Context, key: String, scheduledTypeExtra: String? = null) {
         val parts = key.split(":", limit = 2)
         if (parts.size != 2) return
         val (kind, id) = parts
@@ -193,7 +227,13 @@ internal object ScheduleStore {
                     return
                 }
                 if (kind == "snooze") removeSnooze(context, id)
-                deliverReminder(context, reminder)
+                val savedType = readJsonObject(preferences(context).getString(SCHEDULED_TYPES, "{}"))
+                    .optString(key)
+                    .takeIf(String::isNotBlank)
+                val type = scheduledTypeExtra?.takeIf(::isKnownDeliveryType)
+                    ?: savedType?.takeIf(::isKnownDeliveryType)
+                    ?: legacyDeliveryType(reminder)
+                deliverReminder(context, reminder, type)
             }
             "event" -> {
                 val event = find(schedule.optJSONArray("events"), id) ?: run {
@@ -306,28 +346,61 @@ internal object ScheduleStore {
 
     fun readJsonObject(raw: String?): JSONObject = try { JSONObject(raw ?: "{}") } catch (_: Exception) { JSONObject() }
 
-    private fun schedule(context: Context, key: String, at: Long, exact: Boolean): Boolean {
+    private fun schedule(context: Context, spec: AlarmSpec): Boolean {
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        if (exact && Build.VERSION.SDK_INT >= 31 && !manager.canScheduleExactAlarms()) return false
+        if (spec.exact && Build.VERSION.SDK_INT >= 31 && !manager.canScheduleExactAlarms()) return false
         val intent = Intent(context, ReminderReceiver::class.java).apply {
-            data = Uri.parse("remindme://$key")
-            putExtra("key", key)
+            data = Uri.parse("remindme://${spec.key}")
+            putExtra("key", spec.key)
+            putExtra("scheduled_type", spec.deliveryType)
         }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
-        val pending = PendingIntent.getBroadcast(context, key.hashCode(), intent, flags)
+        val pending = PendingIntent.getBroadcast(context, spec.key.hashCode(), intent, flags)
         return try {
-            if (exact) {
-                if (Build.VERSION.SDK_INT >= 23) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
-                else manager.setExact(AlarmManager.RTC_WAKEUP, at, pending)
-            } else {
-                if (Build.VERSION.SDK_INT >= 23) manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
-                else manager.set(AlarmManager.RTC_WAKEUP, at, pending)
+            when (spec.deliveryType) {
+                TYPE_ALARM_CLOCK -> {
+                    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                        ?: return false
+                    val showIntent = PendingIntent.getActivity(
+                        context,
+                        "alarm-clock:${spec.key}".hashCode(),
+                        launch,
+                        flags,
+                    )
+                    manager.setAlarmClock(AlarmManager.AlarmClockInfo(spec.at, showIntent), pending)
+                }
+                TYPE_EXACT -> {
+                    if (Build.VERSION.SDK_INT >= 23) {
+                        manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, spec.at, pending)
+                    } else {
+                        manager.setExact(AlarmManager.RTC_WAKEUP, spec.at, pending)
+                    }
+                }
+                TYPE_APPROXIMATE -> {
+                    if (Build.VERSION.SDK_INT >= 23) {
+                        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, spec.at, pending)
+                    } else {
+                        manager.set(AlarmManager.RTC_WAKEUP, spec.at, pending)
+                    }
+                }
+                else -> return false
             }
             true
         } catch (_: SecurityException) {
             false
         }
     }
+
+    private fun reminderDeliveryType(reminder: JSONObject): String = when {
+        reminder.optBoolean("exact", false) && reminder.optString("mode") == "alarm" -> TYPE_ALARM_CLOCK
+        reminder.optBoolean("exact", false) -> TYPE_EXACT
+        else -> TYPE_APPROXIMATE
+    }
+
+    private fun legacyDeliveryType(reminder: JSONObject): String = reminderDeliveryType(reminder)
+
+    private fun isKnownDeliveryType(value: String): Boolean =
+        value == TYPE_APPROXIMATE || value == TYPE_EXACT || value == TYPE_ALARM_CLOCK
 
     private fun cancel(context: Context, key: String) {
         val intent = Intent(context, ReminderReceiver::class.java).apply { data = Uri.parse("remindme://$key") }
@@ -506,60 +579,112 @@ internal object ScheduleStore {
         null
     }
 
-    private fun deliverReminder(context: Context, reminder: JSONObject) {
+    private fun deliverReminder(context: Context, reminder: JSONObject, scheduledType: String) {
         val id = reminder.optString("id")
         val title = reminder.optString("title", "Reminder")
         val mode = reminder.optString("mode", "notification")
         ensureChannels(context)
-        var audioStarted = false
         if (mode == "alarm") {
             val exact = reminder.optBoolean("exact", false)
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val exactAllowed = Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()
-            val backgroundStartAllowed = Build.VERSION.SDK_INT < 31 || (exact && exactAllowed)
+            val exactDelivery = scheduledType == TYPE_EXACT || scheduledType == TYPE_ALARM_CLOCK
+            val backgroundStartAllowed = Build.VERSION.SDK_INT < 31 || (exact && exactAllowed && exactDelivery)
             if (backgroundStartAllowed) {
                 try {
+                    (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                        .cancel(id.hashCode())
                     context.startForegroundServiceCompat(Intent(context, AlarmAudioService::class.java).apply {
                         action = AlarmAudioService.ACTION_START
                         putExtra("id", id)
                         putExtra("title", title)
+                        putExtra("scheduled_type", scheduledType)
                     })
-                    audioStarted = true
+                    return
                 } catch (_: Exception) {
-                    audioStarted = false
+                    // The direct high-priority alarm notification is the recovery path.
                 }
             }
-            setFallbackAlarm(context, id, title, !audioStarted)
+            val reason = if (Build.VERSION.SDK_INT >= 31 && !exactDelivery) {
+                "Approximate timing · one alert only. Enable exact access for continuous ringing."
+            } else {
+                "Short alert · continuous ringing could not start on this device."
+            }
+            postFallbackAlarm(context, id, title, reason)
+            return
         }
+
         val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
             PendingIntent.getActivity(context, id.hashCode(), launch, PendingIntent.FLAG_UPDATE_CURRENT or
                 if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
         }
-        val channel = when {
-            mode != "alarm" -> CHANNEL_REMINDERS
-            audioStarted -> CHANNEL_ALARM_CONTROLS
-            else -> CHANNEL_ALARM
-        }
-        val builder = if (Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(context, channel)
-            else android.app.Notification.Builder(context).setPriority(
-                if (mode == "alarm") android.app.Notification.PRIORITY_HIGH else android.app.Notification.PRIORITY_DEFAULT
-            )
-        val text = when {
-            mode != "alarm" -> "It's time for your reminder"
-            audioStarted -> "Ringing until you dismiss or snooze"
-            else -> "Alarm alert · ongoing audio could not start on this device"
-        }
-        builder
+        val builder = notificationBuilder(context, CHANNEL_REMINDERS, android.app.Notification.PRIORITY_HIGH)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
-            .setContentText(text)
-            .setCategory(if (mode == "alarm") android.app.Notification.CATEGORY_ALARM else android.app.Notification.CATEGORY_REMINDER)
-            .setAutoCancel(mode != "alarm")
+            .setContentText("It's time for your reminder")
+            .setCategory(android.app.Notification.CATEGORY_REMINDER)
+            .setAutoCancel(true)
             .setContentIntent(open)
         builder.addAction(android.app.Notification.Action.Builder(null, "Snooze 10 min", actionIntent(context, "snooze", id)).build())
         builder.addAction(android.app.Notification.Action.Builder(null, "Dismiss", actionIntent(context, "dismiss", id)).build())
-        if (mode == "alarm") builder.setOngoing(true)
+        if (Build.VERSION.SDK_INT < 26) {
+            builder.setDefaults(android.app.Notification.DEFAULT_SOUND or android.app.Notification.DEFAULT_VIBRATE)
+        }
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(id.hashCode(), builder.build())
+    }
+
+    internal fun postRingingControls(context: Context, id: String, title: String) {
+        ensureChannels(context)
+        setFallbackAlarm(context, id, title, false)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(id.hashCode())
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+            PendingIntent.getActivity(context, id.hashCode(), it, PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+        }
+        val builder = notificationBuilder(context, CHANNEL_ALARM_CONTROLS, android.app.Notification.PRIORITY_HIGH)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText("Alarm ringing · snooze or dismiss")
+            .setContentIntent(launch)
+            .setCategory(android.app.Notification.CATEGORY_ALARM)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+        builder.addAction(android.app.Notification.Action.Builder(null, "Snooze 10 min", actionIntent(context, "snooze", id)).build())
+        builder.addAction(android.app.Notification.Action.Builder(null, "Dismiss", actionIntent(context, "dismiss", id)).build())
+        manager.notify(id.hashCode(), builder.build())
+    }
+
+    internal fun postFallbackAlarm(context: Context, id: String, title: String, reason: String) {
+        ensureChannels(context)
+        setFallbackAlarm(context, id, title, true)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(id.hashCode())
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+            PendingIntent.getActivity(context, id.hashCode(), it, PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+        }
+        val builder = notificationBuilder(context, CHANNEL_ALARM, android.app.Notification.PRIORITY_HIGH)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(reason)
+            .setContentIntent(launch)
+            .setCategory(android.app.Notification.CATEGORY_ALARM)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+        builder.addAction(android.app.Notification.Action.Builder(null, "Snooze 10 min", actionIntent(context, "snooze", id)).build())
+        builder.addAction(android.app.Notification.Action.Builder(null, "Dismiss", actionIntent(context, "dismiss", id)).build())
+        if (Build.VERSION.SDK_INT < 26) {
+            builder.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))
+            builder.setDefaults(android.app.Notification.DEFAULT_VIBRATE)
+        }
+        try {
+            manager.notify(id.hashCode(), builder.build())
+        } catch (_: SecurityException) {
+            setFallbackAlarm(context, id, title, false)
+        }
     }
 
     private fun deliverEventAdvance(context: Context, event: JSONObject) {
@@ -569,15 +694,17 @@ internal object ScheduleStore {
             PendingIntent.getActivity(context, id, launch, PendingIntent.FLAG_UPDATE_CURRENT or
                 if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
         }
-        val notification = android.app.Notification.Builder(context, CHANNEL_REMINDERS)
+        val builder = notificationBuilder(context, CHANNEL_REMINDERS, android.app.Notification.PRIORITY_HIGH)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(event.optString("title", "Upcoming date"))
             .setContentText("Coming up soon")
             .setContentIntent(open)
             .setAutoCancel(true)
             .setCategory(android.app.Notification.CATEGORY_EVENT)
-            .build()
-        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(id, notification)
+        if (Build.VERSION.SDK_INT < 26) {
+            builder.setDefaults(android.app.Notification.DEFAULT_SOUND or android.app.Notification.DEFAULT_VIBRATE)
+        }
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(id, builder.build())
     }
 
     private fun actionIntent(context: Context, action: String, id: String): PendingIntent {
@@ -590,26 +717,109 @@ internal object ScheduleStore {
             PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
     }
 
-    private fun ensureChannels(context: Context) {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(NotificationChannel(CHANNEL_REMINDERS, "Reminders", NotificationManager.IMPORTANCE_DEFAULT))
-            manager.createNotificationChannel(NotificationChannel(CHANNEL_ALARM, "Alarm alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-                setSound(android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM), android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_ALARM)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build())
-                description = "Audible alerts when looping alarm audio is unavailable"
-            })
-            manager.createNotificationChannel(NotificationChannel(CHANNEL_ALARM_CONTROLS, "Alarm controls", NotificationManager.IMPORTANCE_LOW).apply {
-                setSound(null, null)
-                description = "Snooze and dismiss controls while an alarm rings"
-            })
+    internal fun ensureChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notificationAudio = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val alarmAudio = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val vibration = longArrayOf(0, 220, 120, 220)
+
+        createMigratedChannel(
+            manager, CHANNEL_REMINDERS, "Reminder alerts", "reminders",
+            NotificationManager.IMPORTANCE_HIGH, NotificationManager.IMPORTANCE_DEFAULT,
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), notificationAudio, true, vibration,
+            "Heads-up alerts with sound for reminders.",
+        )
+        createMigratedChannel(
+            manager, CHANNEL_ALARM, "Alarm alerts", "alarm_alerts",
+            NotificationManager.IMPORTANCE_HIGH, NotificationManager.IMPORTANCE_HIGH,
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM), alarmAudio, true, vibration,
+            "Audible alarm notice when continuous ringing cannot start.",
+        )
+        createMigratedChannel(
+            manager, CHANNEL_ALARM_CONTROLS, "Ringing alarm controls", "alarm_controls",
+            NotificationManager.IMPORTANCE_HIGH, NotificationManager.IMPORTANCE_LOW,
+            null, alarmAudio, false, null,
+            "Silent heads-up controls while alarm audio is ringing.",
+        )
+        if (manager.getNotificationChannel(CHANNEL_FOREGROUND) == null) {
             manager.createNotificationChannel(NotificationChannel(CHANNEL_FOREGROUND, "Active alarms", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Background playback status while alarms ring"
                 setSound(null, null)
+                enableVibration(false)
             })
         }
     }
+
+    private fun createMigratedChannel(
+        manager: NotificationManager,
+        id: String,
+        name: String,
+        oldId: String,
+        defaultImportance: Int,
+        oldDefaultImportance: Int,
+        defaultSound: Uri?,
+        audioAttributes: AudioAttributes,
+        vibrate: Boolean,
+        vibrationPattern: LongArray?,
+        description: String,
+    ) {
+        if (manager.getNotificationChannel(id) != null) return
+        val old = manager.getNotificationChannel(oldId)
+        val preserveImportance = old != null && (
+            (Build.VERSION.SDK_INT >= 29 && old.hasUserSetImportance()) ||
+                (Build.VERSION.SDK_INT < 29 && old.importance != oldDefaultImportance)
+            )
+        val migratedImportance = if (preserveImportance) old!!.importance else defaultImportance
+        val channel = NotificationChannel(id, name, migratedImportance).apply {
+            this.description = description
+            setSound(defaultSound, if (defaultSound == null) null else audioAttributes)
+            enableVibration(vibrate)
+            vibrationPattern?.let { this.vibrationPattern = it }
+            if (old != null) {
+                val preserveSound = if (Build.VERSION.SDK_INT >= 30) {
+                    old.hasUserSetSound() || old.sound == null
+                } else {
+                    old.sound == null || old.sound != defaultSound
+                }
+                if (preserveSound) setSound(old.sound, old.audioAttributes)
+                if (old.shouldVibrate() && old.vibrationPattern != null) {
+                    enableVibration(true)
+                    this.vibrationPattern = old.vibrationPattern
+                }
+            }
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun notificationBuilder(context: Context, channelId: String, legacyPriority: Int): android.app.Notification.Builder =
+        if (Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(context, channelId)
+        else android.app.Notification.Builder(context).setPriority(legacyPriority)
+
+    private fun channelState(channel: NotificationChannel?, globallyEnabled: Boolean): Map<String, Any> {
+        if (channel == null) return mapOf("enabled" to false, "headsUp" to false, "sound" to false, "vibration" to false, "importance" to 0)
+        return mapOf(
+            "enabled" to (globallyEnabled && channel.importance != NotificationManager.IMPORTANCE_NONE),
+            "headsUp" to (channel.importance >= NotificationManager.IMPORTANCE_HIGH),
+            "sound" to (channel.sound != null),
+            "vibration" to channel.shouldVibrate(),
+            "importance" to channel.importance,
+        )
+    }
+
+    private fun legacyChannelState(globallyEnabled: Boolean): Map<String, Any> = mapOf(
+        "enabled" to globallyEnabled,
+        "headsUp" to globallyEnabled,
+        "sound" to globallyEnabled,
+        "vibration" to globallyEnabled,
+        "importance" to NotificationManager.IMPORTANCE_HIGH,
+    )
 
     private fun notificationsAllowed(context: Context): Boolean =
         (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
@@ -625,7 +835,7 @@ internal object ScheduleStore {
     private fun setFallbackAlarm(context: Context, id: String, title: String, fallback: Boolean) {
         val values = readJsonObject(preferences(context).getString(FALLBACK, "{}"))
         if (fallback) values.put(id, title) else values.remove(id)
-        preferences(context).edit().putString(FALLBACK, values.toString()).apply()
+        preferences(context).edit().putString(FALLBACK, values.toString()).commit()
     }
 
     private fun preferences(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -676,10 +886,13 @@ internal object ScheduleStore {
         }
     }
 
-    private const val CHANNEL_REMINDERS = "reminders"
-    private const val CHANNEL_ALARM = "alarm_alerts"
-    private const val CHANNEL_ALARM_CONTROLS = "alarm_controls"
+    private const val CHANNEL_REMINDERS = "reminders_v2"
+    private const val CHANNEL_ALARM = "alarm_alerts_v2"
+    private const val CHANNEL_ALARM_CONTROLS = "alarm_controls_v2"
     private const val CHANNEL_FOREGROUND = "active_alarms"
+    private const val TYPE_APPROXIMATE = "approximate"
+    private const val TYPE_EXACT = "exact"
+    private const val TYPE_ALARM_CLOCK = "alarm_clock"
 }
 
 private fun Context.startForegroundServiceCompat(intent: Intent) {
@@ -690,8 +903,9 @@ class ReminderReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
         val key = intent.getStringExtra("key") ?: ""
+        val scheduledType = intent.getStringExtra("scheduled_type")
         Thread {
-            try { ScheduleStore.handleDelivery(context, key) } finally { pending.finish() }
+            try { ScheduleStore.handleDelivery(context, key, scheduledType) } finally { pending.finish() }
         }.start()
     }
 }

@@ -59,6 +59,10 @@ class MainActivity : FlutterActivity() {
                     "requestNotifications" -> requestNotifications(result)
                     "openExactAlarmSettings" -> openExactAlarmSettings(result)
                     "openNotificationSettings" -> openNotificationSettings(result)
+                    "openNotificationChannelSettings" -> {
+                        val channel = call.argument<String>("channel")
+                        result.success(if (channel == null) false else openNotificationChannelSettings(channel))
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -84,7 +88,8 @@ class MainActivity : FlutterActivity() {
             "notificationsPrompted" to prompted,
             "notificationsCanAskAgain" to canAskAgain,
             "notificationsNeedSettings" to (!notificationsEnabled && !canAskAgain),
-            "exactAlarms" to exactAllowed
+            "exactAlarms" to exactAllowed,
+            "notificationChannels" to ScheduleStore.notificationChannelState(this),
         )
     }
 
@@ -124,6 +129,25 @@ class MainActivity : FlutterActivity() {
 
     private fun openNotificationSettings(result: MethodChannel.Result) {
         result.success(launchNotificationSettings())
+    }
+
+    private fun openNotificationChannelSettings(channel: String): Boolean {
+        if (Build.VERSION.SDK_INT < 26) return launchNotificationSettings()
+        val channelId = when (channel) {
+            "reminders" -> "reminders_v2"
+            "alarmAlerts" -> "alarm_alerts_v2"
+            "alarmControls" -> "alarm_controls_v2"
+            else -> return false
+        }
+        return try {
+            startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+            })
+            true
+        } catch (_: Exception) {
+            launchNotificationSettings()
+        }
     }
 
     private fun launchNotificationSettings(): Boolean {

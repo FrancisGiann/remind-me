@@ -544,6 +544,7 @@ class _RemindMeHomeState extends State<RemindMeHome>
   bool _notificationsAllowed = true;
   bool _notificationsCanAskAgain = false;
   bool _notificationsNeedSettings = false;
+  Map<String, dynamic> _notificationChannels = const {};
   bool _exactAllowed = true;
   bool _showingExactSheet = false;
   bool _reduceMotion = false;
@@ -592,6 +593,9 @@ class _RemindMeHomeState extends State<RemindMeHome>
     try {
       final decoded = jsonDecode(loaded[0] as String) as Map<String, dynamic>;
       final permissions = loaded[1] as Map<String, dynamic>;
+      final notificationChannels = Map<String, dynamic>.from(
+        permissions['notificationChannels'] as Map? ?? const {},
+      );
       final reminders = (decoded['reminders'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(Reminder.fromJson)
@@ -624,6 +628,7 @@ class _RemindMeHomeState extends State<RemindMeHome>
             permissions['notificationsCanAskAgain'] == true;
         _notificationsNeedSettings =
             permissions['notificationsNeedSettings'] == true;
+        _notificationChannels = notificationChannels;
         _exactAllowed = permissions['exactAlarms'] == true;
         _exactUnavailable = denied;
         _loading = false;
@@ -656,6 +661,9 @@ class _RemindMeHomeState extends State<RemindMeHome>
       setState(() {
         _exactAllowed = result['exactAllowed'] == true;
         _notificationsAllowed = result['notificationsAllowed'] == true;
+        _notificationChannels = Map<String, dynamic>.from(
+          result['notificationChannels'] as Map? ?? _notificationChannels,
+        );
         _exactUnavailable = denied;
       });
     }
@@ -767,7 +775,10 @@ class _RemindMeHomeState extends State<RemindMeHome>
       isScrollControlled: true,
       useSafeArea: true,
       barrierColor: const Color(0x990F1913),
-      builder: (context) => ReminderEditor(initial: initial),
+      builder: (context) => ReminderEditor(
+        initial: initial,
+        exactAllowed: _exactAllowed,
+      ),
     );
     if (result == null || !mounted) return;
     setState(() {
@@ -867,11 +878,16 @@ class _RemindMeHomeState extends State<RemindMeHome>
       builder: (context) => SettingsSheet(
         notificationsAllowed: _notificationsAllowed,
         exactAllowed: _exactAllowed,
+        notificationChannels: _notificationChannels,
       ),
     );
     if (!mounted || action == null) return;
     if (action == 'notifications') {
       await NativeBridge.openNotificationSettings();
+    } else if (action.startsWith('channel:')) {
+      await NativeBridge.openNotificationChannelSettings(
+        action.substring('channel:'.length),
+      );
     } else if (action == 'exact') {
       _promptedIds = null;
       await NativeBridge.openExactAlarmSettings();
@@ -2635,78 +2651,133 @@ class SettingsSheet extends StatelessWidget {
     super.key,
     required this.notificationsAllowed,
     required this.exactAllowed,
+    required this.notificationChannels,
   });
   final bool notificationsAllowed;
   final bool exactAllowed;
+  final Map<String, dynamic> notificationChannels;
   @override
-  Widget build(BuildContext context) => SheetFrame(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const SheetHeading(
-          icon: Icons.tune_rounded,
-          eyebrow: 'PREFERENCES',
-          title: 'Settings',
-        ),
-        const SizedBox(height: 17),
-        PermissionRow(
-          title: 'Notifications',
-          subtitle: notificationsAllowed
-              ? 'Allowed by Android'
-              : 'Off · alerts cannot appear',
-          allowed: notificationsAllowed,
-          onTap: () => Navigator.pop(context, 'notifications'),
-        ),
-        const SizedBox(height: 9),
-        PermissionRow(
-          title: 'Exact alarm timing',
-          subtitle: exactAllowed
-              ? 'Available on this device'
-              : 'Optional · choose approximate if unavailable',
-          allowed: exactAllowed,
-          onTap: () => Navigator.pop(context, 'exact'),
-        ),
-        if (!exactAllowed)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: TextButton.icon(
-              onPressed: () => Navigator.pop(context, 'exact-choice'),
-              icon: const Icon(Icons.swap_horiz_rounded),
-              label: const Text('Review reminders that need exact timing'),
+  Widget build(BuildContext context) {
+    Map<String, dynamic> channel(String key) {
+      final value = notificationChannels[key];
+      return value is Map ? Map<String, dynamic>.from(value) : const {};
+    }
+
+    String channelDescription(String key) {
+      final value = channel(key);
+      if (!notificationsAllowed) return 'App notifications are off in Android';
+      if (value.isEmpty) return 'Review sound and interruption settings';
+      if (value['enabled'] != true) return 'Turned off in Android channel settings';
+      final headsUp = value['headsUp'] == true ? 'Heads-up on' : 'Heads-up off';
+      final sound = value['sound'] == true ? 'sound on' : 'silent';
+      final vibration = value['vibration'] == true ? 'vibration on' : 'no vibration';
+      return '$headsUp · $sound · $vibration';
+    }
+
+    bool channelAvailable(String key, {required bool needsSound}) {
+      final value = channel(key);
+      return notificationsAllowed &&
+          value['enabled'] == true &&
+          value['headsUp'] == true &&
+          (!needsSound || value['sound'] == true);
+    }
+
+    return SheetFrame(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SheetHeading(
+            icon: Icons.tune_rounded,
+            eyebrow: 'PREFERENCES',
+            title: 'Settings',
+          ),
+          const SizedBox(height: 17),
+          PermissionRow(
+            title: 'Notifications',
+            subtitle: notificationsAllowed
+                ? 'Allowed by Android'
+                : 'Off · alerts cannot appear',
+            allowed: notificationsAllowed,
+            onTap: () => Navigator.pop(context, 'notifications'),
+          ),
+          const SizedBox(height: 8),
+          PermissionRow(
+            title: 'Reminder alerts',
+            subtitle: channelDescription('reminders'),
+            allowed: channelAvailable('reminders', needsSound: true),
+            onTap: () => Navigator.pop(context, 'channel:reminders'),
+          ),
+          const SizedBox(height: 8),
+          PermissionRow(
+            title: 'Alarm fallback alerts',
+            subtitle: channelDescription('alarmAlerts'),
+            allowed: channelAvailable('alarmAlerts', needsSound: true),
+            onTap: () => Navigator.pop(context, 'channel:alarmAlerts'),
+          ),
+          const SizedBox(height: 8),
+          PermissionRow(
+            title: 'Ringing controls',
+            subtitle: channelDescription('alarmControls'),
+            allowed: channelAvailable('alarmControls', needsSound: false),
+            onTap: () => Navigator.pop(context, 'channel:alarmControls'),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(3, 8, 3, 12),
+            child: Text(
+              'Ringing controls are quiet while alarm audio plays. Android may limit heads-up alerts based on your channel and Do Not Disturb settings.',
+              style: TextStyle(color: muted, fontSize: 12, height: 1.4),
             ),
           ),
-        const SizedBox(height: 14),
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: const Color(0xFFE9EBE4),
-            borderRadius: BorderRadius.circular(18),
+          PermissionRow(
+            title: 'Exact alarm timing',
+            subtitle: exactAllowed
+                ? 'Available on this device'
+                : 'Optional for notifications · needed for continuous ringing',
+            allowed: exactAllowed,
+            onTap: () => Navigator.pop(context, 'exact'),
           ),
-          child: const Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(Icons.calendar_month_rounded, size: 18, color: inkSoft),
-              SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Monthly dates use the last day of shorter months while keeping the original day anchor. Feb 29 yearly dates use Feb 28 in non-leap years.',
-                  style: TextStyle(color: inkSoft, fontSize: 13, height: 1.45),
-                ),
+          if (!exactAllowed)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: TextButton.icon(
+                onPressed: () => Navigator.pop(context, 'exact-choice'),
+                icon: const Icon(Icons.swap_horiz_rounded),
+                label: const Text('Review reminders that need exact timing'),
               ),
-            ],
+            ),
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFE9EBE4),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: const Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.calendar_month_rounded, size: 18, color: inkSoft),
+                SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Monthly dates use the last day of shorter months while keeping the original day anchor. Feb 29 yearly dates use Feb 28 in non-leap years.',
+                    style: TextStyle(color: inkSoft, fontSize: 13, height: 1.45),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 12),
-        const Center(
-          child: Text(
-            'All schedules stay on this device.',
-            style: TextStyle(color: muted, fontSize: 13),
+          const SizedBox(height: 12),
+          const Center(
+            child: Text(
+              'All schedules stay on this device.',
+              style: TextStyle(color: muted, fontSize: 13),
+            ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }
 
 class PermissionRow extends StatelessWidget {

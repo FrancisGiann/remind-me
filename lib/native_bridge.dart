@@ -21,6 +21,7 @@ class NativeBridge {
         'notificationsCanAskAgain': false,
         'notificationsNeedSettings': true,
         'exactAlarms': false,
+        'notificationChannels': const <String, dynamic>{},
       };
     }
   }
@@ -99,6 +100,18 @@ class NativeBridge {
       await _channel.invokeMethod<bool>('openNotificationSettings');
     } on PlatformException {
       // Settings may not expose a direct app notification page on older Android versions.
+    }
+  }
+
+  static Future<bool> openNotificationChannelSettings(String channel) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'openNotificationChannelSettings',
+            {'channel': channel},
+          ) ??
+          false;
+    } on PlatformException {
+      return false;
     }
   }
 

@@ -39,8 +39,14 @@ class AlarmAudioService : Service() {
                 val id = intent.getStringExtra("id")
                 if (!id.isNullOrBlank()) active[id] = intent.getStringExtra("title") ?: "Reminder"
             }
-            ACTION_STOP -> intent.getStringExtra("id")?.let(active::remove)
-            ACTION_STOP_ALL -> active.clear()
+            ACTION_STOP -> intent.getStringExtra("id")?.let { id ->
+                active.remove(id)
+                notificationManager().cancel(id.hashCode())
+            }
+            ACTION_STOP_ALL -> {
+                active.keys.forEach { notificationManager().cancel(it.hashCode()) }
+                active.clear()
+            }
         }
         persistActive()
         if (active.isEmpty()) {
@@ -50,9 +56,19 @@ class AlarmAudioService : Service() {
             return START_NOT_STICKY
         }
 
-        ensureChannel()
-        startForeground(SERVICE_NOTIFICATION, serviceNotification())
-        startPlayerIfNeeded()
+        ScheduleStore.ensureChannels(this)
+        try {
+            startForeground(SERVICE_NOTIFICATION, serviceNotification())
+        } catch (_: Exception) {
+            fallbackActive("Short alert · continuous ringing could not start on this device.")
+            return START_NOT_STICKY
+        }
+
+        if (!startPlayerIfNeeded()) {
+            fallbackActive("Short alert · alarm audio could not start on this device.")
+            return START_NOT_STICKY
+        }
+        active.forEach { (id, title) -> ScheduleStore.postRingingControls(this, id, title) }
         return START_STICKY
     }
 
@@ -63,66 +79,88 @@ class AlarmAudioService : Service() {
         super.onDestroy()
     }
 
-    private fun startPlayerIfNeeded() {
-        if (player?.isPlaying == true) return
+    private fun startPlayerIfNeeded(): Boolean {
+        if (player?.isPlaying == true) return true
         stopPlayer()
-        try {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                ?: return
-            player = MediaPlayer.create(this, uri)?.apply {
-                setAudioAttributes(AudioAttributes.Builder()
+        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            ?: return false
+        val candidate = MediaPlayer()
+        return try {
+            candidate.setAudioAttributes(
+                AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ALARM)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build())
-                isLooping = true
-                start()
-            }
+                    .build(),
+            )
+            candidate.setDataSource(this, uri)
+            candidate.isLooping = true
+            candidate.prepare()
+            candidate.start()
+            if (!candidate.isPlaying) throw IllegalStateException("Alarm audio did not start")
+            player = candidate
+            true
         } catch (_: Exception) {
-            stopPlayer()
+            try {
+                candidate.release()
+            } catch (_: Exception) {
+                // The player can already be released after a failed prepare.
+            }
+            false
         }
     }
 
     private fun stopPlayer() {
-        try { player?.stop() } catch (_: Exception) { }
-        try { player?.release() } catch (_: Exception) { }
+        val current = player ?: return
         player = null
+        try {
+            if (current.isPlaying) current.stop()
+        } catch (_: Exception) {
+            // A failed player can already be in the stopped state.
+        } finally {
+            try {
+                current.release()
+            } catch (_: Exception) {
+                // Release is best-effort after decoder or audio service failures.
+            }
+        }
+    }
+
+    private fun fallbackActive(reason: String) {
+        val failed = active.toMap()
+        active.clear()
+        persistActive()
+        stopPlayer()
+        failed.forEach { (id, title) -> ScheduleStore.postFallbackAlarm(this, id, title, reason) }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun serviceNotification(): Notification {
         val launch = packageManager.getLaunchIntentForPackage(packageName)?.let {
-            PendingIntent.getActivity(this, SERVICE_NOTIFICATION, it, PendingIntent.FLAG_UPDATE_CURRENT or
-                if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+            PendingIntent.getActivity(
+                this,
+                SERVICE_NOTIFICATION,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0,
+            )
         }
-        val dismissAll = Intent(this, AlarmActionReceiver::class.java).apply {
-            action = "dev.giann.remind_me.action.DISMISS_ALL"
-            putExtra("action", "dismiss_all")
-            data = android.net.Uri.parse("remindme://dismiss-all")
-        }
-        val actionIntent = PendingIntent.getBroadcast(this, SERVICE_NOTIFICATION, dismissAll,
-            PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
         val title = if (active.size == 1) active.values.first() else "${active.size} alarms are ringing"
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL)
-            else Notification.Builder(this).setPriority(Notification.PRIORITY_LOW)
-        builder.setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Alarm ringing")
+        else Notification.Builder(this).setPriority(Notification.PRIORITY_LOW)
+        return builder
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Alarm audio is active")
             .setContentText(title)
             .setContentIntent(launch)
-            .setCategory(Notification.CATEGORY_ALARM)
+            .setCategory(Notification.CATEGORY_SERVICE)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, "Dismiss all", actionIntent).build())
-        return builder.build()
+            .setOnlyAlertOnce(true)
+            .build()
     }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, "Active alarms", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Ongoing controls while an alarm rings"
-                setSound(null, null)
-            })
-        }
-    }
+    private fun notificationManager() = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
 
     private fun readActive(): LinkedHashMap<String, String> {
         val raw = getSharedPreferences(PREFS, MODE_PRIVATE).getString(ACTIVE, "{}")
@@ -139,6 +177,6 @@ class AlarmAudioService : Service() {
     private fun persistActive() {
         val json = JSONObject()
         active.forEach { (id, title) -> json.put(id, title) }
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(ACTIVE, json.toString()).apply()
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(ACTIVE, json.toString()).commit()
     }
 }

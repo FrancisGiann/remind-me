@@ -2,10 +2,16 @@ import 'package:flutter/material.dart';
 
 import 'app.dart';
 import 'models.dart';
+import 'native_bridge.dart';
 
 class ReminderEditor extends StatefulWidget {
-  const ReminderEditor({super.key, this.initial});
+  const ReminderEditor({
+    super.key,
+    this.initial,
+    this.exactAllowed = true,
+  });
   final Reminder? initial;
+  final bool exactAllowed;
 
   @override
   State<ReminderEditor> createState() => _ReminderEditorState();
@@ -23,6 +29,7 @@ class _ReminderEditorState extends State<ReminderEditor> {
   late int _windowStart;
   late int _windowEnd;
   late bool _active;
+  bool _exactChoiceTouched = false;
   String _unit = 'hours';
   String? _intervalError;
   String? _windowError;
@@ -227,7 +234,7 @@ class _ReminderEditorState extends State<ReminderEditor> {
               icon: Icons.notifications_none_rounded,
               title: 'Notification',
               subtitle: 'A single alert',
-              onTap: () => setState(() => _mode = ReminderMode.notification),
+              onTap: () => _selectMode(ReminderMode.notification),
             ),
           ),
           SizedBox(
@@ -237,12 +244,79 @@ class _ReminderEditorState extends State<ReminderEditor> {
               icon: Icons.alarm_rounded,
               title: 'Alarm',
               subtitle: 'Rings until you act',
-              onTap: () => setState(() => _mode = ReminderMode.alarm),
+              onTap: () => _selectMode(ReminderMode.alarm),
             ),
           ),
         ],
       );
     },
+  );
+
+  void _selectMode(ReminderMode mode) {
+    setState(() {
+      _mode = mode;
+      if (widget.initial == null && !_exactChoiceTouched) {
+        _exact = mode == ReminderMode.alarm;
+      }
+    });
+  }
+
+  void _chooseExactTiming(bool value) {
+    setState(() {
+      _exact = value;
+      _exactChoiceTouched = true;
+    });
+  }
+
+  Future<void> _upgradeAlarmTiming() async {
+    _chooseExactTiming(true);
+    if (!widget.exactAllowed) await NativeBridge.openExactAlarmSettings();
+  }
+
+  Widget _alarmGuidance() => Container(
+    padding: const EdgeInsets.all(15),
+    decoration: BoxDecoration(
+      color: const Color(0xFFE9EFDF),
+      borderRadius: BorderRadius.circular(18),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.alarm_rounded, color: inkSoft, size: 20),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                _exact
+                    ? widget.exactAllowed
+                          ? 'Exact timing is selected for continuous alarm audio. Android may still limit alerts through your system settings.'
+                          : 'Continuous ringing needs exact alarm access on Android 12+. If access stays off, Android will use a single audible alert.'
+                    : 'Approximate timing uses a single audible alert on Android 12+. Choose exact timing for continuous ringing.',
+                style: const TextStyle(color: inkSoft, fontSize: 13, height: 1.45),
+              ),
+            ),
+          ],
+        ),
+        if (!_exact || !widget.exactAllowed)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 28, top: 7),
+              child: TextButton.icon(
+                onPressed: _upgradeAlarmTiming,
+                icon: Icon(
+                  widget.exactAllowed ? Icons.swap_horiz_rounded : Icons.settings_outlined,
+                ),
+                label: Text(
+                  widget.exactAllowed ? 'Use exact timing' : 'Enable exact alarm access',
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
   );
 
   void _continueToDelivery() {
@@ -550,6 +624,10 @@ class _ReminderEditorState extends State<ReminderEditor> {
           const EditorLabel('DELIVERY'),
           const SizedBox(height: 7),
           _deliveryChoices(),
+          if (_mode == ReminderMode.alarm) ...[
+            const SizedBox(height: 10),
+            _alarmGuidance(),
+          ],
           const SizedBox(height: 13),
           _MoreOptionsDisclosure(
             expanded: _advancedOptionsOpen,
@@ -565,24 +643,8 @@ class _ReminderEditorState extends State<ReminderEditor> {
                   ? 'Use Android exact alarms for this reminder.'
                   : 'Approximate timing may be delayed by Android.',
               value: _exact,
-              onChanged: (value) => setState(() => _exact = value),
+              onChanged: _chooseExactTiming,
             ),
-            if (_exact)
-              const Padding(
-                padding: EdgeInsets.only(left: 15, right: 15, bottom: 2),
-                child: Text(
-                  'If Android has not granted exact access, choose approximate timing or leave this reminder paused.',
-                  style: TextStyle(color: muted, fontSize: 12, height: 1.4),
-                ),
-              ),
-            if (_mode == ReminderMode.alarm && !_exact)
-              const Padding(
-                padding: EdgeInsets.only(left: 15, right: 15, bottom: 2),
-                child: Text(
-                  'On Android 12+, approximate delivery uses an audible alarm notification; looping background audio needs exact access and may be blocked by Android.',
-                  style: TextStyle(color: muted, fontSize: 12, height: 1.4),
-                ),
-              ),
             const SizedBox(height: 9),
             SwitchSetting(
               title: 'Active hours only',
@@ -713,6 +775,10 @@ class _ReminderEditorState extends State<ReminderEditor> {
     ),
     const SizedBox(height: 16),
     _deliveryChoices(),
+    if (_mode == ReminderMode.alarm) ...[
+      const SizedBox(height: 12),
+      _alarmGuidance(),
+    ],
     const SizedBox(height: 17),
     Container(
       padding: const EdgeInsets.all(16),
@@ -748,24 +814,8 @@ class _ReminderEditorState extends State<ReminderEditor> {
         title: 'Exact timing',
         subtitle: 'Ask Android to deliver as close to the set time as allowed.',
         value: _exact,
-        onChanged: (value) => setState(() => _exact = value),
+        onChanged: _chooseExactTiming,
       ),
-      if (_exact)
-        const Padding(
-          padding: EdgeInsets.only(left: 15, right: 15, bottom: 6),
-          child: Text(
-            'If exact access is unavailable, you can choose approximate timing or leave this reminder paused.',
-            style: TextStyle(color: muted, fontSize: 13, height: 1.4),
-          ),
-        ),
-      if (_mode == ReminderMode.alarm && !_exact)
-        const Padding(
-          padding: EdgeInsets.only(left: 15, right: 15, bottom: 6),
-          child: Text(
-            'Approximate alarms use an audible notification. Looping audio may be blocked by Android.',
-            style: TextStyle(color: muted, fontSize: 13, height: 1.4),
-          ),
-        ),
       SwitchSetting(
         title: 'Active hours only',
         subtitle: 'Skip occurrences outside a daily window.',
