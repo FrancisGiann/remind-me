@@ -888,6 +888,8 @@ class _RemindMeHomeState extends State<RemindMeHome>
       await NativeBridge.openNotificationChannelSettings(
         action.substring('channel:'.length),
       );
+    } else if (action == 'alarm-settings') {
+      await NativeBridge.openAlarmSettings();
     } else if (action == 'exact') {
       _promptedIds = null;
       await NativeBridge.openExactAlarmSettings();
@@ -2707,6 +2709,13 @@ class SettingsSheet extends StatelessWidget {
             subtitle: channelDescription('reminders'),
             allowed: channelAvailable('reminders', needsSound: true),
             onTap: () => Navigator.pop(context, 'channel:reminders'),
+          ),
+          const SizedBox(height: 8),
+          PermissionRow(
+            title: 'Full-screen alarms and quiet mode',
+            subtitle: 'Full-screen access, gaming and manual quiet controls',
+            allowed: true,
+            onTap: () => Navigator.pop(context, 'alarm-settings'),
           ),
           const SizedBox(height: 8),
           PermissionRow(

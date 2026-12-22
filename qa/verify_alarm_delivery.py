@@ -3,6 +3,7 @@
 
 from pathlib import Path
 import re
+import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,6 +12,8 @@ SERVICE = ROOT / "android/app/src/main/kotlin/dev/giann/remind_me/AlarmAudioServ
 ACTIVITY = ROOT / "android/app/src/main/kotlin/dev/giann/remind_me/MainActivity.kt"
 EDITOR = ROOT / "lib/editors.dart"
 APP = ROOT / "lib/app.dart"
+NATIVE = SERVICE.parent
+MANIFEST = ROOT / "android/app/src/main/AndroidManifest.xml"
 
 
 def main():
@@ -61,8 +64,47 @@ def main():
     assert 'RingtoneManager.TYPE_ALARM' in player_init
     assert 'candidate.release()' in player_init and 'current.release()' in service
     assert 'ScheduleStore.postRingingControls(this, id, title)' in service
-    assert 'ScheduleStore.postFallbackAlarm(this, id, title, reason)' in service
+    assert 'ScheduleStore.controlPosted(this, id)' in service
+    assert 'ScheduleStore.postFallbackAlarm(this, id, title,' in service
     assert 'NotificationManager.IMPORTANCE_HIGH' in store
+
+    manifest = ET.parse(MANIFEST).getroot()
+    android = "{http://schemas.android.com/apk/res/android}"
+    permissions = {p.get(android + "name") for p in manifest.findall("uses-permission")}
+    assert "android.permission.USE_FULL_SCREEN_INTENT" in permissions
+    assert "android.permission.PACKAGE_USAGE_STATS" in permissions
+    assert "android.permission.QUERY_ALL_PACKAGES" not in permissions
+    screen = next(a for a in manifest.findall("application/activity")
+                  if a.get(android + "name") == ".RingingAlarmActivity")
+    assert screen.get(android + "showWhenLocked") == "true"
+    assert screen.get(android + "turnScreenOn") == "true"
+    assert screen.get(android + "exported") == "false"
+    controls = store.split("internal fun postRingingControls", 1)[1].split("fun controlPosted", 1)[0]
+    assert "setContentIntent(screen)" in controls
+    assert "setFullScreenIntent(screen, true)" in controls
+    assert "fullScreenAllowed(context)" in controls
+    assert 'actionIntent(context, "removed", id)' in controls
+    assert '"dismiss", "removed" -> ScheduleStore.action' in store
+    gate = store.split("internal fun controlsAvailable", 1)[1].split("fun alarmScreenIntent", 1)[0]
+    assert "notificationsAllowed(context)" in gate
+    assert "channel.importance" in gate and "isBlocked" in gate
+    assert "manager.activeNotifications.any" in store
+    assert "INTERRUPTION_FILTER_ALL" in service
+    assert "MAX_RING_MS" in service and "POST_GRACE_MS" in service
+    assert "START_NOT_STICKY" in service
+    assert service.index("ScheduleStore.controlPosted(this, id)") < service.index("if (!startPlayerIfNeeded())")
+    assert "session.confirmed" in service and "stopPlayer()" in service
+    assert "canUseFullScreenIntent()" in store
+    assert "ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT" in (NATIVE / "AlarmSettingsActivity.kt").read_text()
+    assert "setShowWhenLocked(true)" in (NATIVE / "RingingAlarmActivity.kt").read_text()
+    quiet = (NATIVE / "QuietMode.kt").read_text()
+    assert "hasUsageAccess(context)" in quiet and "queryEvents(" in quiet
+    assert "ApplicationInfo.CATEGORY_GAME" in quiet and "PACKAGES" in quiet
+    assert "MANUAL" in quiet and "isKeyguardLocked" in quiet
+    assert "QuietMode.isQuiet(context)" in reminder_delivery
+    silent = store.split("internal fun postQuietAlarm", 1)[1].split("internal fun postFallbackAlarm", 1)[0]
+    assert "setGroupAlertBehavior" in silent and "setFullScreenIntent" not in silent
+    assert "openAlarmSettings" in activity and "alarm-settings" in app
 
     assert "widget.exactAllowed" in editor
     assert "Enable exact alarm access" in editor
@@ -70,7 +112,7 @@ def main():
     assert "initial: initial" in app and "exactAllowed: _exactAllowed" in app
 
     assert not re.search(r"Notification\.Builder\(context, CHANNEL_REMINDERS\).*?IMPORTANCE_DEFAULT", store, re.S)
-    print("Alarm/notification contracts passed (heads-up, migration, exact gate, audio, fallback, settings).")
+    print("Alarm contracts passed (full screen, control gate, bounded playback, quiet mode, fallback, settings).")
 
 
 if __name__ == "__main__":

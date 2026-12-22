@@ -15,4 +15,10 @@
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
         <item name="android:windowBackground">?android:colorBackground</item>
     </style>
+    <style name="AlarmTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F4F3EE</item>
+        <item name="android:statusBarColor">#F4F3EE</item>
+        <item name="android:navigationBarColor">#F4F3EE</item>
+        <item name="android:colorAccent">#526B37</item>
+    </style>
 </resources>

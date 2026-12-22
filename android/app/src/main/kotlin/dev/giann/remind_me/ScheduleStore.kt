@@ -182,7 +182,10 @@ internal object ScheduleStore {
         )
     }
 
+    @Synchronized
     fun activeAlarms(context: Context): List<Map<String, String>> {
+        // A killed service cannot be ringing. Discard its persisted session on next access.
+        if (!AlarmAudioService.isRunning()) clearRinging(context)
         val active = readJsonObject(preferences(context).getString(ACTIVE, "{}"))
         val fallback = readJsonObject(preferences(context).getString(FALLBACK, "{}"))
         val result = mutableListOf<Map<String, String>>()
@@ -282,9 +285,7 @@ internal object ScheduleStore {
         val fallback = readJsonObject(preferences(context).getString(FALLBACK, "{}"))
         fallback.keys().asSequence().forEach { (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(it.hashCode()) }
         preferences(context).edit().putString(ACTIVE, "{}").putString(FALLBACK, "{}").putString(SNOOZES, "{}").apply()
-        if (activeAudio.length() > 0) context.startForegroundServiceCompat(Intent(context, AlarmAudioService::class.java).apply {
-            action = AlarmAudioService.ACTION_STOP_ALL
-        })
+        AlarmAudioService.refresh()
         sync(context)
     }
 
@@ -324,21 +325,49 @@ internal object ScheduleStore {
             edit.putString(SNOOZES, snoozes.toString())
         }
         edit.apply()
-        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-            .cancel(id.hashCode())
-        if (wasActive) {
-            try {
-                context.startForegroundServiceCompat(
-                    Intent(context, AlarmAudioService::class.java).apply {
-                        action = AlarmAudioService.ACTION_STOP
-                        putExtra("id", id)
-                    },
-                )
-            } catch (_: Exception) {
-                context.stopService(Intent(context, AlarmAudioService::class.java))
-            }
-        }
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(id.hashCode())
+        manager.cancel(controlTag(id), CONTROL_NOTIFICATION)
+        if (wasActive) AlarmAudioService.refresh()
     }
+
+    @Synchronized
+    fun ringing(context: Context): Map<String, String> {
+        val json = readJsonObject(preferences(context).getString(ACTIVE, "{}"))
+        return json.keys().asSequence().associateWith { json.optString(it, "Reminder") }
+    }
+
+    @Synchronized
+    fun addRinging(context: Context, id: String, title: String): Boolean {
+        val reminder = find(readJsonObject(load(context)).optJSONArray("reminders"), id) ?: return false
+        if (!reminder.optBoolean("active", true) || reminder.optString("mode") != "alarm") return false
+        val json = readJsonObject(preferences(context).getString(ACTIVE, "{}"))
+        json.put(id, title)
+        val fallback = readJsonObject(preferences(context).getString(FALLBACK, "{}"))
+        fallback.remove(id)
+        preferences(context).edit().putString(ACTIVE, json.toString())
+            .putString(FALLBACK, fallback.toString()).commit()
+        return true
+    }
+
+    @Synchronized
+    fun clearRinging(context: Context) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        ringing(context).keys.forEach { manager.cancel(controlTag(it), CONTROL_NOTIFICATION) }
+        preferences(context).edit().putString(ACTIVE, "{}").commit()
+    }
+
+    @Synchronized
+    fun endRinging(context: Context, id: String) {
+        val json = readJsonObject(preferences(context).getString(ACTIVE, "{}"))
+        json.remove(id)
+        preferences(context).edit().putString(ACTIVE, json.toString()).commit()
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .cancel(controlTag(id), CONTROL_NOTIFICATION)
+    }
+
+    fun controlTag(id: String) = "ringing:$id"
+    const val CONTROL_NOTIFICATION = 1
 
     fun updateWidget(context: Context) = WidgetContent.updateAll(context)
 
@@ -585,6 +614,10 @@ internal object ScheduleStore {
         val mode = reminder.optString("mode", "notification")
         ensureChannels(context)
         if (mode == "alarm") {
+            if (QuietMode.isQuiet(context)) {
+                postQuietAlarm(context, id, title)
+                return
+            }
             val exact = reminder.optBoolean("exact", false)
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val exactAllowed = Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()
@@ -633,47 +666,111 @@ internal object ScheduleStore {
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(id.hashCode(), builder.build())
     }
 
-    internal fun postRingingControls(context: Context, id: String, title: String) {
-        ensureChannels(context)
-        setFallbackAlarm(context, id, title, false)
+    internal fun controlsAvailable(context: Context): Boolean {
+        if (!notificationsAllowed(context)) return false
+        if (Build.VERSION.SDK_INT < 26) return true
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.cancel(id.hashCode())
-        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
-            PendingIntent.getActivity(context, id.hashCode(), it, PendingIntent.FLAG_UPDATE_CURRENT or
-                if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
-        }
+        val channel = manager.getNotificationChannel(CHANNEL_ALARM_CONTROLS) ?: return false
+        if (channel.importance < NotificationManager.IMPORTANCE_LOW) return false
+        if (Build.VERSION.SDK_INT >= 28 && channel.group != null &&
+            manager.getNotificationChannelGroup(channel.group)?.isBlocked == true) return false
+        return true
+    }
+
+    fun alarmScreenIntent(context: Context, id: String): PendingIntent =
+        PendingIntent.getActivity(context, 0, Intent(context, RingingAlarmActivity::class.java).apply {
+            data = Uri.Builder().scheme("remindme").authority("alarm").appendPath(id).build()
+            putExtra("id", id)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+    fun fullScreenAllowed(context: Context): Boolean =
+        Build.VERSION.SDK_INT < 34 ||
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).canUseFullScreenIntent()
+
+    /** Post exactly once per start. The service checks the system's active notifications before playing. */
+    internal fun postRingingControls(context: Context, id: String, title: String): Boolean {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!controlsAvailable(context)) return false
+        val screen = alarmScreenIntent(context, id)
         val builder = notificationBuilder(context, CHANNEL_ALARM_CONTROLS, android.app.Notification.PRIORITY_HIGH)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText("Alarm ringing · snooze or dismiss")
-            .setContentIntent(launch)
+            .setContentIntent(screen)
             .setCategory(android.app.Notification.CATEGORY_ALARM)
+            .setVisibility(android.app.Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
+            .setDeleteIntent(actionIntent(context, "removed", id))
+        if (fullScreenAllowed(context)) builder.setFullScreenIntent(screen, true)
         builder.addAction(android.app.Notification.Action.Builder(null, "Snooze 10 min", actionIntent(context, "snooze", id)).build())
         builder.addAction(android.app.Notification.Action.Builder(null, "Dismiss", actionIntent(context, "dismiss", id)).build())
-        manager.notify(id.hashCode(), builder.build())
+        return try {
+            manager.notify(controlTag(id), CONTROL_NOTIFICATION, builder.build())
+            true
+        } catch (_: Exception) { false }
+    }
+
+    fun controlPosted(context: Context, id: String): Boolean {
+        if (!controlsAvailable(context)) return false
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        return try {
+            manager.activeNotifications.any { it.tag == controlTag(id) && it.id == CONTROL_NOTIFICATION }
+        } catch (_: Exception) { false }
+    }
+
+    internal fun postQuietAlarm(context: Context, id: String, title: String) {
+        ensureChannels(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val builder = notificationBuilder(context, CHANNEL_QUIET, android.app.Notification.PRIORITY_LOW)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText("Alarm delivered quietly")
+            .setCategory(android.app.Notification.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+                PendingIntent.getActivity(context, id.hashCode(), it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            })
+        if (Build.VERSION.SDK_INT >= 26) {
+            builder.setGroup("quiet_alarms").setGroupAlertBehavior(android.app.Notification.GROUP_ALERT_SUMMARY)
+        }
+        builder.addAction(android.app.Notification.Action.Builder(null, "Snooze 10 min", actionIntent(context, "snooze", id)).build())
+        builder.addAction(android.app.Notification.Action.Builder(null, "Dismiss", actionIntent(context, "dismiss", id)).build())
+        try { manager.notify(id.hashCode(), builder.build()) } catch (_: SecurityException) { }
     }
 
     internal fun postFallbackAlarm(context: Context, id: String, title: String, reason: String) {
         ensureChannels(context)
-        setFallbackAlarm(context, id, title, true)
+        if (!notificationsAllowed(context)) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.cancel(id.hashCode())
-        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
-            PendingIntent.getActivity(context, id.hashCode(), it, PendingIntent.FLAG_UPDATE_CURRENT or
-                if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+        if (manager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL ||
+            QuietMode.isQuiet(context)) {
+            postQuietAlarm(context, id, title)
+            return
         }
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = manager.getNotificationChannel(CHANNEL_ALARM) ?: return
+            if (channel.importance < NotificationManager.IMPORTANCE_LOW) return
+            if (Build.VERSION.SDK_INT >= 28 && channel.group != null &&
+                manager.getNotificationChannelGroup(channel.group)?.isBlocked == true) return
+        }
+        manager.cancel(id.hashCode())
+        val screen = alarmScreenIntent(context, id)
         val builder = notificationBuilder(context, CHANNEL_ALARM, android.app.Notification.PRIORITY_HIGH)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(reason)
-            .setContentIntent(launch)
+            .setContentIntent(screen)
             .setCategory(android.app.Notification.CATEGORY_ALARM)
+            .setVisibility(android.app.Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
+            .setDeleteIntent(actionIntent(context, "removed", id))
+        if (fullScreenAllowed(context) && controlsAvailable(context)) builder.setFullScreenIntent(screen, true)
         builder.addAction(android.app.Notification.Action.Builder(null, "Snooze 10 min", actionIntent(context, "snooze", id)).build())
         builder.addAction(android.app.Notification.Action.Builder(null, "Dismiss", actionIntent(context, "dismiss", id)).build())
         if (Build.VERSION.SDK_INT < 26) {
@@ -681,6 +778,7 @@ internal object ScheduleStore {
             builder.setDefaults(android.app.Notification.DEFAULT_VIBRATE)
         }
         try {
+            setFallbackAlarm(context, id, title, true)
             manager.notify(id.hashCode(), builder.build())
         } catch (_: SecurityException) {
             setFallbackAlarm(context, id, title, false)
@@ -748,6 +846,13 @@ internal object ScheduleStore {
             null, alarmAudio, false, null,
             "Silent heads-up controls while alarm audio is ringing.",
         )
+        if (manager.getNotificationChannel(CHANNEL_QUIET) == null) {
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_QUIET, "Quiet alarms", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Silent alarm reminders during quiet mode"
+                setSound(null, null)
+                enableVibration(false)
+            })
+        }
         if (manager.getNotificationChannel(CHANNEL_FOREGROUND) == null) {
             manager.createNotificationChannel(NotificationChannel(CHANNEL_FOREGROUND, "Active alarms", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Background playback status while alarms ring"
@@ -890,6 +995,7 @@ internal object ScheduleStore {
     private const val CHANNEL_ALARM = "alarm_alerts_v2"
     private const val CHANNEL_ALARM_CONTROLS = "alarm_controls_v2"
     private const val CHANNEL_FOREGROUND = "active_alarms"
+    private const val CHANNEL_QUIET = "quiet_alarms_v1"
     private const val TYPE_APPROXIMATE = "approximate"
     private const val TYPE_EXACT = "exact"
     private const val TYPE_ALARM_CLOCK = "alarm_clock"
@@ -915,7 +1021,7 @@ class AlarmActionReceiver : android.content.BroadcastReceiver() {
         val id = intent.getStringExtra("id") ?: return
         when (intent.getStringExtra("action")) {
             "snooze" -> ScheduleStore.action(context, id, true)
-            "dismiss" -> ScheduleStore.action(context, id, false)
+            "dismiss", "removed" -> ScheduleStore.action(context, id, false)
             "dismiss_all" -> ScheduleStore.stopAll(context)
         }
     }

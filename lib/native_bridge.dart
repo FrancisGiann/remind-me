@@ -87,6 +87,14 @@ class NativeBridge {
     }
   }
 
+  static Future<void> openAlarmSettings() async {
+    try {
+      await _channel.invokeMethod<bool>('openAlarmSettings');
+    } on PlatformException {
+      // Android may refuse to open the settings screen.
+    }
+  }
+
   static Future<void> openExactAlarmSettings() async {
     try {
       await _channel.invokeMethod<bool>('openExactAlarmSettings');

@@ -1,81 +1,150 @@
 package dev.giann.remind_me
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
-import org.json.JSONObject
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 
+/** One bounded player for all alarms. Playback requires a posted, actionable notification. */
 class AlarmAudioService : Service() {
     companion object {
         const val ACTION_START = "dev.giann.remind_me.action.START_ALARM"
-        const val ACTION_STOP = "dev.giann.remind_me.action.STOP_ALARM"
-        const val ACTION_STOP_ALL = "dev.giann.remind_me.action.STOP_ALL_ALARMS"
-        private const val PREFS = "remind_me_store"
-        private const val ACTIVE = "active_alarms_json"
         private const val SERVICE_NOTIFICATION = 900001
         private const val CHANNEL = "active_alarms"
+        private const val POST_GRACE_MS = 4_000L
+        private const val MAX_RING_MS = 120_000L
+        @Volatile private var instance: AlarmAudioService? = null
+
+        fun isRunning() = instance != null
+
+        fun refresh() {
+            val service = instance ?: return
+            service.handler.post { if (instance === service) service.checkAlarms() }
+        }
     }
 
+    private data class Session(val started: Long, var confirmed: Boolean = false)
+    private val sessions = mutableMapOf<String, Session>()
+    private val handler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
-    private var active = LinkedHashMap<String, String>()
+    private var foreground = false
+    private val watchdog = Runnable { checkAlarms() }
 
     override fun onCreate() {
         super.onCreate()
-        active = readActive()
+        ScheduleStore.clearRinging(this)
+        instance = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent == null) active = readActive()
-        when (intent?.action) {
-            ACTION_START -> {
-                val id = intent.getStringExtra("id")
-                if (!id.isNullOrBlank()) active[id] = intent.getStringExtra("title") ?: "Reminder"
-            }
-            ACTION_STOP -> intent.getStringExtra("id")?.let { id ->
-                active.remove(id)
-                notificationManager().cancel(id.hashCode())
-            }
-            ACTION_STOP_ALL -> {
-                active.keys.forEach { notificationManager().cancel(it.hashCode()) }
-                active.clear()
-            }
-        }
-        persistActive()
-        if (active.isEmpty()) {
-            stopPlayer()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf(startId)
+        if (intent?.action != ACTION_START) {
+            finishService()
             return START_NOT_STICKY
         }
-
-        ScheduleStore.ensureChannels(this)
+        val id = intent.getStringExtra("id")
+        val title = intent.getStringExtra("title") ?: "Reminder"
         try {
-            startForeground(SERVICE_NOTIFICATION, serviceNotification())
+            ScheduleStore.ensureChannels(this)
+            if (!foreground) {
+                startForeground(SERVICE_NOTIFICATION, serviceNotification())
+                foreground = true
+            }
         } catch (_: Exception) {
-            fallbackActive("Short alert · continuous ringing could not start on this device.")
+            if (id != null) ScheduleStore.postFallbackAlarm(this, id, title, "Alarm audio could not start.")
+            finishService()
             return START_NOT_STICKY
         }
-
-        if (!startPlayerIfNeeded()) {
-            fallbackActive("Short alert · alarm audio could not start on this device.")
+        if (id.isNullOrBlank() || sessions.containsKey(id)) {
+            checkAlarms()
             return START_NOT_STICKY
         }
-        active.forEach { (id, title) -> ScheduleStore.postRingingControls(this, id, title) }
-        return START_STICKY
+        if (QuietMode.isQuiet(this)) {
+            ScheduleStore.postQuietAlarm(this, id, title)
+        } else if (!audioAllowed() || !ScheduleStore.controlsAvailable(this)) {
+            ScheduleStore.postFallbackAlarm(this, id, title, "Continuous ringing is unavailable. Check notification and Do Not Disturb settings.")
+        } else if (ScheduleStore.addRinging(this, id, title)) {
+            sessions[id] = Session(SystemClock.elapsedRealtime())
+            if (!ScheduleStore.postRingingControls(this, id, title)) {
+                endSession(id, "Alarm controls could not be displayed.")
+            }
+        }
+        checkAlarms()
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onDestroy() {
+    private fun audioAllowed(): Boolean {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // Be conservative when Android reports an unknown or restricted interruption filter.
+        return manager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
+    }
+
+    private fun checkAlarms() {
+        handler.removeCallbacks(watchdog)
+        val live = ScheduleStore.ringing(this)
+        val now = SystemClock.elapsedRealtime()
+        for ((id, session) in sessions.toMap()) {
+            when {
+                id !in live -> endSession(id)
+                !audioAllowed() || !ScheduleStore.controlsAvailable(this) ->
+                    endSession(id, "Alarm audio stopped because alerts are unavailable.")
+                now - session.started >= MAX_RING_MS -> endSession(id)
+                ScheduleStore.controlPosted(this, id) -> session.confirmed = true
+                session.confirmed -> endSession(id)
+                now - session.started >= POST_GRACE_MS -> endSession(id, "Alarm controls could not be displayed.")
+            }
+        }
+        if (sessions.isEmpty()) {
+            finishService()
+            return
+        }
+        if (sessions.values.any { it.confirmed }) {
+            if (!startPlayerIfNeeded()) {
+                sessions.keys.toList().forEach { endSession(it, "Alarm audio could not start.") }
+                finishService()
+                return
+            }
+        } else {
+            stopPlayer()
+        }
+        handler.postDelayed(watchdog, 500)
+    }
+
+    private fun endSession(id: String, fallback: String? = null) {
+        sessions.remove(id) ?: return
+        val title = ScheduleStore.ringing(this)[id]
+        ScheduleStore.endRinging(this, id)
+        if (fallback != null && title != null) ScheduleStore.postFallbackAlarm(this, id, title, fallback)
+    }
+
+    private fun finishService() {
+        handler.removeCallbacks(watchdog)
         stopPlayer()
+        sessions.keys.toList().forEach { ScheduleStore.endRinging(this, it) }
+        sessions.clear()
+        if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
+        foreground = false
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        stopPlayer()
+        ScheduleStore.clearRinging(this)
+        sessions.clear()
+        if (instance === this) instance = null
         super.onDestroy()
     }
 
@@ -94,18 +163,22 @@ class AlarmAudioService : Service() {
                     .build(),
             )
             candidate.setDataSource(this, uri)
+            candidate.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
             candidate.isLooping = true
+            candidate.setOnErrorListener { _, _, _ ->
+                handler.post {
+                    sessions.keys.toList().forEach { endSession(it, "Alarm audio stopped.") }
+                    finishService()
+                }
+                true
+            }
             candidate.prepare()
             candidate.start()
             if (!candidate.isPlaying) throw IllegalStateException("Alarm audio did not start")
             player = candidate
             true
         } catch (_: Exception) {
-            try {
-                candidate.release()
-            } catch (_: Exception) {
-                // The player can already be released after a failed prepare.
-            }
+            try { candidate.release() } catch (_: Exception) { }
             false
         }
     }
@@ -116,67 +189,23 @@ class AlarmAudioService : Service() {
         try {
             if (current.isPlaying) current.stop()
         } catch (_: Exception) {
-            // A failed player can already be in the stopped state.
         } finally {
-            try {
-                current.release()
-            } catch (_: Exception) {
-                // Release is best-effort after decoder or audio service failures.
-            }
+            try { current.release() } catch (_: Exception) { }
         }
-    }
-
-    private fun fallbackActive(reason: String) {
-        val failed = active.toMap()
-        active.clear()
-        persistActive()
-        stopPlayer()
-        failed.forEach { (id, title) -> ScheduleStore.postFallbackAlarm(this, id, title, reason) }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
     }
 
     private fun serviceNotification(): Notification {
         val launch = packageManager.getLaunchIntentForPackage(packageName)?.let {
-            PendingIntent.getActivity(
-                this,
-                SERVICE_NOTIFICATION,
-                it,
-                PendingIntent.FLAG_UPDATE_CURRENT or
-                    if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0,
-            )
+            PendingIntent.getActivity(this, SERVICE_NOTIFICATION, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
-        val title = if (active.size == 1) active.values.first() else "${active.size} alarms are ringing"
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL)
         else Notification.Builder(this).setPriority(Notification.PRIORITY_LOW)
-        return builder
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Alarm audio is active")
-            .setContentText(title)
+        return builder.setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Alarm service")
             .setContentIntent(launch)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
-    }
-
-    private fun notificationManager() = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-
-    private fun readActive(): LinkedHashMap<String, String> {
-        val raw = getSharedPreferences(PREFS, MODE_PRIVATE).getString(ACTIVE, "{}")
-        val json = try { JSONObject(raw ?: "{}") } catch (_: Exception) { JSONObject() }
-        val result = LinkedHashMap<String, String>()
-        val keys = json.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            result[key] = json.optString(key, "Reminder")
-        }
-        return result
-    }
-
-    private fun persistActive() {
-        val json = JSONObject()
-        active.forEach { (id, title) -> json.put(id, title) }
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(ACTIVE, json.toString()).commit()
     }
 }

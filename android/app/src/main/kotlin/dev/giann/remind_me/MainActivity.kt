@@ -56,6 +56,12 @@ class MainActivity : FlutterActivity() {
                         if (id == null) result.error("bad_data", "Missing alarm ID", null)
                         else result.success(ScheduleStore.action(this, id, true))
                     }
+                    "openAlarmSettings" -> {
+                        try {
+                            startActivity(Intent(this, AlarmSettingsActivity::class.java))
+                            result.success(true)
+                        } catch (_: Exception) { result.success(false) }
+                    }
                     "requestNotifications" -> requestNotifications(result)
                     "openExactAlarmSettings" -> openExactAlarmSettings(result)
                     "openNotificationSettings" -> openNotificationSettings(result)
