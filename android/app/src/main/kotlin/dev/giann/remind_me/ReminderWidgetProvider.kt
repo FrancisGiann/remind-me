@@ -10,6 +10,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.graphics.Typeface
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
 import android.util.SizeF
 import android.widget.RemoteViews
 import org.json.JSONArray
@@ -67,6 +73,19 @@ internal object WidgetContent {
         val detail: String,
     )
 
+    private data class EmptyContent(
+        val label: String,
+        val title: String,
+        val detail: String,
+        val isReminder: Boolean,
+        val general: Boolean = false,
+    )
+
+    private data class ReminderState(
+        val content: ReminderContent?,
+        val empty: EmptyContent,
+    )
+
     private data class EventContent(
         val countdown: String,
         val title: String,
@@ -74,50 +93,102 @@ internal object WidgetContent {
         val todayAt: Long? = null,
     )
 
-    fun combinedViews(context: Context, options: Bundle?): RemoteViews {
-        val reminder = buildReminderContent(context)
-        val event = buildEventContent(context)
+    private enum class WidgetSize { COMPACT, TALL, WIDE, EXPANDED }
+
+    private fun responsiveViews(options: Bundle?, build: (WidgetSize) -> RemoteViews): RemoteViews {
         if (Build.VERSION.SDK_INT >= 31) {
             return RemoteViews(
                 linkedMapOf(
-                    SizeF(120f, 110f) to buildCombined(context, reminderCompact, reminder, event, compact = true),
-                    SizeF(120f, 240f) to buildCombined(context, reminderTall, reminder, event),
-                    SizeF(240f, 110f) to buildCombined(context, reminderWide, reminder, event),
-                    SizeF(240f, 180f) to buildCombined(context, reminderExpanded, reminder, event),
+                    SizeF(120f, 110f) to build(WidgetSize.COMPACT),
+                    SizeF(120f, 240f) to build(WidgetSize.TALL),
+                    SizeF(240f, 110f) to build(WidgetSize.WIDE),
+                    SizeF(240f, 180f) to build(WidgetSize.EXPANDED),
                 ),
             )
         }
-        return buildCombined(context, combinedLayout(options), reminder, event, compact = combinedLayout(options) == reminderCompact)
+        val width = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 120) ?: 120
+        val height = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110) ?: 110
+        val size = when {
+            width >= 240 && height >= 180 -> WidgetSize.EXPANDED
+            width >= 240 -> WidgetSize.WIDE
+            height >= 220 -> WidgetSize.TALL
+            else -> WidgetSize.COMPACT
+        }
+        return build(size)
+    }
+
+    private fun reminderLayout(size: WidgetSize, combined: Boolean): Int = when (size) {
+        WidgetSize.COMPACT -> if (combined) reminderCompact else nextReminderCompact
+        WidgetSize.TALL -> if (combined) reminderTall else nextReminderTall
+        WidgetSize.WIDE -> if (combined) reminderWide else nextReminderWide
+        WidgetSize.EXPANDED -> if (combined) reminderExpanded else nextReminderExpanded
+    }
+
+    private fun eventLayout(size: WidgetSize): Int = when (size) {
+        WidgetSize.COMPACT -> eventCompact
+        WidgetSize.TALL -> eventTall
+        WidgetSize.WIDE -> eventWide
+        WidgetSize.EXPANDED -> eventExpanded
+    }
+
+    fun combinedViews(context: Context, options: Bundle?): RemoteViews {
+        val reminder = buildReminderState(context)
+        val event = buildEventContent(context)
+        return responsiveViews(options) { size ->
+            when {
+                reminder.content != null && event != null ->
+                    buildCombined(context, reminderLayout(size, combined = true), reminder.content, event)
+                event != null -> buildEvent(context, eventLayout(size), event)
+                reminder.content != null ->
+                    buildNextReminder(context, reminderLayout(size, combined = false), reminder.content)
+                else -> buildEmpty(context, size, combinedEmpty(reminder.empty))
+            }
+        }
     }
 
     fun nextReminderViews(context: Context, options: Bundle?): RemoteViews {
-        val content = buildReminderContent(context)
-        if (Build.VERSION.SDK_INT >= 31) {
-            return RemoteViews(
-                linkedMapOf(
-                    SizeF(120f, 110f) to buildNextReminder(context, nextReminderCompact, content),
-                    SizeF(120f, 240f) to buildNextReminder(context, nextReminderTall, content),
-                    SizeF(240f, 110f) to buildNextReminder(context, nextReminderWide, content),
-                    SizeF(240f, 180f) to buildNextReminder(context, nextReminderExpanded, content),
-                ),
-            )
+        val reminder = buildReminderState(context)
+        return responsiveViews(options) { size ->
+            reminder.content?.let { buildNextReminder(context, reminderLayout(size, combined = false), it) }
+                ?: buildEmpty(context, size, reminder.empty)
         }
-        return buildNextReminder(context, nextReminderLayout(options), content)
     }
 
     fun eventViews(context: Context, options: Bundle?): RemoteViews {
-        val content = buildEventContent(context)
-        if (Build.VERSION.SDK_INT >= 31) {
-            return RemoteViews(
-                linkedMapOf(
-                    SizeF(120f, 110f) to buildEvent(context, eventCompact, content),
-                    SizeF(120f, 240f) to buildEvent(context, eventTall, content),
-                    SizeF(240f, 110f) to buildEvent(context, eventWide, content),
-                    SizeF(240f, 180f) to buildEvent(context, eventExpanded, content),
-                ),
-            )
+        val event = buildEventContent(context)
+        return responsiveViews(options) { size ->
+            event?.let { buildEvent(context, eventLayout(size), it) }
+                ?: buildEmpty(context, size, eventEmpty)
         }
-        return buildEvent(context, eventLayout(options), content)
+    }
+
+    private val eventEmpty = EmptyContent(
+        "EVENT COUNTDOWN", "No upcoming dates", "Open the app to add a date.", false,
+    )
+
+    private fun combinedEmpty(reminderEmpty: EmptyContent): EmptyContent =
+        if (reminderEmpty.general) {
+            EmptyContent("AT A GLANCE", "Nothing upcoming", "Open the app to add a reminder or date.", false)
+        } else {
+            reminderEmpty
+        }
+
+    private fun buildEmpty(context: Context, size: WidgetSize, content: EmptyContent): RemoteViews {
+        val layout = when (size) {
+            WidgetSize.COMPACT -> R.layout.widget_empty_compact
+            WidgetSize.WIDE -> R.layout.widget_empty_wide
+            else -> R.layout.widget_empty
+        }
+        return RemoteViews(context.packageName, layout).apply {
+            setTextViewText(R.id.widget_empty_label, content.label)
+            setTextViewText(R.id.widget_empty_title, content.title)
+            setTextViewText(R.id.widget_empty_detail, content.detail)
+            setImageViewResource(
+                R.id.widget_empty_icon,
+                if (content.isReminder) R.drawable.widget_icon_clock else R.drawable.widget_icon_calendar,
+            )
+            setTap(context, this, R.id.widget_root)
+        }
     }
 
     fun updateAll(context: Context) {
@@ -155,7 +226,7 @@ internal object WidgetContent {
         scheduleNextEventRefresh(context)
     }
 
-    private fun buildReminderContent(context: Context): ReminderContent {
+    private fun buildReminderState(context: Context): ReminderState {
         val now = System.currentTimeMillis()
         val schedule = readSchedule(context)
         val reminders = schedule.optJSONArray("reminders") ?: JSONArray()
@@ -187,28 +258,21 @@ internal object WidgetContent {
         }
 
         if (nextReminder == null || reminderAt == null) {
-            return when {
-                exactUnavailable -> ReminderContent(
-                    "Exact access needed",
-                    "Open settings",
-                    "Enable exact alarms to show this reminder.",
+            val empty = when {
+                exactUnavailable -> EmptyContent(
+                    "NEXT REMINDER", "Exact access needed", "Open the app to review alarm access.", true,
                 )
-                noWindowOccurrence -> ReminderContent(
-                    "No active occurrence",
-                    "Check schedule",
-                    "Review the reminder's active hours.",
+                noWindowOccurrence -> EmptyContent(
+                    "NEXT REMINDER", "No active occurrence", "Open the app to review active hours.", true,
                 )
-                noAlertsRemain -> ReminderContent(
-                    "No alerts remaining",
-                    "All done",
-                    "Tap to review this reminder.",
+                noAlertsRemain -> EmptyContent(
+                    "NEXT REMINDER", "No alerts remaining", "Open the app to review this reminder.", true,
                 )
-                else -> ReminderContent(
-                    "No active reminders",
-                    "Add a reminder",
-                    "Tap to set one up.",
+                else -> EmptyContent(
+                    "NEXT REMINDER", "No active reminders", "Open the app to add a reminder.", true, general = true,
                 )
             }
+            return ReminderState(null, empty)
         }
 
         val reminder = nextReminder!!
@@ -223,14 +287,15 @@ internal object WidgetContent {
             ?.let(::formatDateIdentifier)
             ?.let { " · Ends $it" }
             .orEmpty()
-        return ReminderContent(
+        val content = ReminderContent(
             title = reminder.optString("title", "Reminder").ifBlank { "Reminder" },
             time = formatTime(reminderAt!!),
             detail = "$relative · Every $interval$endDate",
         )
+        return ReminderState(content, EmptyContent("NEXT REMINDER", "No active reminders", "Open the app to add a reminder.", true, general = true))
     }
 
-    private fun buildEventContent(context: Context): EventContent {
+    private fun buildEventContent(context: Context): EventContent? {
         val now = System.currentTimeMillis()
         val events = readSchedule(context).optJSONArray("events") ?: JSONArray()
         var nextEvent: JSONObject? = null
@@ -244,7 +309,7 @@ internal object WidgetContent {
             }
         }
         if (nextEvent == null || eventAt == null) {
-            return EventContent("Add a date", "No upcoming dates", "Tap to create one.")
+            return null
         }
 
         val event = nextEvent!!
@@ -260,7 +325,7 @@ internal object WidgetContent {
         val time = if (allDay) "All day" else formatTime(eventAt!!)
         return EventContent(
             countdown = countdown,
-            title = if (allDay && days == 0) eventTitle else "until $eventTitle",
+            title = eventTitle,
             detail = if (days == 0) {
                 if (allDay) "Today · All day" else "Today · $time"
             } else {
@@ -275,27 +340,22 @@ internal object WidgetContent {
         layout: Int,
         reminder: ReminderContent,
         event: EventContent,
-        compact: Boolean = false,
     ): RemoteViews {
         val views = RemoteViews(context.packageName, layout)
-        views.setTextViewText(R.id.combined_reminder_time, reminder.time)
+        views.setTextViewText(R.id.combined_reminder_time, headline(reminder.time, isTime = true))
         views.setTextViewText(R.id.combined_reminder_title, reminder.title)
         views.setTextViewText(R.id.combined_reminder_detail, reminder.detail)
-        views.setTextViewText(R.id.combined_event_countdown, event.countdown)
+        views.setTextViewText(R.id.combined_event_countdown, headline(event.countdown))
         views.setTextViewText(R.id.combined_event_title, event.title)
         views.setTextViewText(R.id.combined_event_detail, event.detail)
         setTodayCountdown(views, R.id.combined_event_countdown, R.id.combined_event_today_countdown, event.todayAt)
-        if (compact) {
-            views.setViewVisibility(R.id.combined_reminder_detail, android.view.View.GONE)
-            views.setViewVisibility(R.id.combined_event_detail, android.view.View.GONE)
-        }
         setTap(context, views, R.id.widget_root)
         return views
     }
 
     private fun buildNextReminder(context: Context, layout: Int, content: ReminderContent): RemoteViews {
         val views = RemoteViews(context.packageName, layout)
-        views.setTextViewText(R.id.next_reminder_time, content.time)
+        views.setTextViewText(R.id.next_reminder_time, headline(content.time, isTime = true))
         views.setTextViewText(R.id.next_reminder_title, content.title)
         views.setTextViewText(R.id.next_reminder_detail, content.detail)
         setTap(context, views, R.id.widget_root)
@@ -304,7 +364,7 @@ internal object WidgetContent {
 
     private fun buildEvent(context: Context, layout: Int, content: EventContent): RemoteViews {
         val views = RemoteViews(context.packageName, layout)
-        views.setTextViewText(R.id.event_countdown, content.countdown)
+        views.setTextViewText(R.id.event_countdown, headline(content.countdown))
         views.setTextViewText(R.id.event_title, content.title)
         views.setTextViewText(R.id.event_detail, content.detail)
         setTodayCountdown(views, R.id.event_countdown, R.id.event_today_countdown, content.todayAt)
@@ -326,6 +386,22 @@ internal object WidgetContent {
         }
     }
 
+    /** Keep the full spoken value while giving the number visual priority. */
+    private fun headline(value: String, isTime: Boolean = false): CharSequence {
+        val separator = value.indexOf(' ')
+        val numberEnd = if (separator > 0 && value.firstOrNull()?.isDigit() == true) separator else value.length
+        return SpannableString(value).apply {
+            if (numberEnd > 0) {
+                val weight = if (isTime) StyleSpan(Typeface.BOLD) else TypefaceSpan("sans-serif-black")
+                setSpan(weight, 0, numberEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (numberEnd < length) {
+                if (!isTime) setSpan(TypefaceSpan("sans-serif-medium"), numberEnd, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(RelativeSizeSpan(if (isTime) 0.48f else 0.55f), numberEnd, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+    }
+
     private fun setTap(context: Context, views: RemoteViews, rootId: Int) {
         context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
             val intent = PendingIntent.getActivity(
@@ -336,39 +412,6 @@ internal object WidgetContent {
                     if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0,
             )
             views.setOnClickPendingIntent(rootId, intent)
-        }
-    }
-
-    private fun combinedLayout(options: Bundle?): Int {
-        val width = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 120) ?: 120
-        val height = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110) ?: 110
-        return when {
-            width >= 240 && height >= 180 -> reminderExpanded
-            width >= 240 -> reminderWide
-            height >= 220 -> reminderTall
-            else -> reminderCompact
-        }
-    }
-
-    private fun nextReminderLayout(options: Bundle?): Int {
-        val width = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 120) ?: 120
-        val height = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110) ?: 110
-        return when {
-            width >= 240 && height >= 180 -> nextReminderExpanded
-            width >= 240 -> nextReminderWide
-            height >= 220 -> nextReminderTall
-            else -> nextReminderCompact
-        }
-    }
-
-    private fun eventLayout(options: Bundle?): Int {
-        val width = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 120) ?: 120
-        val height = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110) ?: 110
-        return when {
-            width >= 240 && height >= 180 -> eventExpanded
-            width >= 240 -> eventWide
-            height >= 220 -> eventTall
-            else -> eventCompact
         }
     }
 
@@ -399,13 +442,23 @@ internal object WidgetContent {
     private fun scheduleNextEventRefresh(context: Context) {
         val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val now = System.currentTimeMillis()
-        val events = readSchedule(context).optJSONArray("events") ?: JSONArray()
+        val schedule = readSchedule(context)
+        val events = schedule.optJSONArray("events") ?: JSONArray()
+        val reminders = schedule.optJSONArray("reminders") ?: JSONArray()
+        val exactAllowed = Build.VERSION.SDK_INT < 31 || manager.canScheduleExactAlarms()
         var nextTransition: Long? = null
+        fun consider(at: Long?) {
+            if (at != null && (nextTransition == null || at < nextTransition!!)) nextTransition = at
+        }
         for (index in 0 until events.length()) {
             val event = events.optJSONObject(index) ?: continue
-            if (event.optBoolean("allDay", false)) continue
-            val at = ScheduleStore.nextEventAt(event, now) ?: continue
-            if (nextTransition == null || at < nextTransition!!) nextTransition = at
+            if (!event.optBoolean("allDay", false)) consider(ScheduleStore.nextEventAt(event, now))
+        }
+        for (index in 0 until reminders.length()) {
+            val reminder = reminders.optJSONObject(index) ?: continue
+            if (!reminder.optBoolean("active", true)) continue
+            if (reminder.optBoolean("exact", false) && !exactAllowed) continue
+            consider(ScheduleStore.nextReminderAt(reminder, now))
         }
         val pending = refreshPendingIntent(context, EVENT_REFRESH_REQUEST, EVENT_REFRESH_URI)
         if (nextTransition == null) {

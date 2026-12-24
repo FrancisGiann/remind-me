@@ -1,24 +1,23 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_root"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="12dp"
-    android:background="@drawable/widget_background">
-
-    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="AT A GLANCE" android:textColor="#626965" android:textSize="10sp" android:fontFamily="sans-serif-medium" android:letterSpacing="0.12" />
-    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:layout_marginTop="10dp" android:gravity="center_vertical" android:orientation="vertical">
-        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="NEXT REMINDER" android:textColor="#626965" android:textSize="10sp" android:fontFamily="sans-serif-medium" android:letterSpacing="0.06" />
-        <TextView android:id="@+id/combined_reminder_time" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="18sp" android:autoSizeMaxTextSize="28sp" android:autoSizeStepGranularity="1sp" android:text="10:30 AM" android:textColor="#141816" android:textSize="23sp" android:fontFamily="sans-serif-medium" />
-        <TextView android:id="@+id/combined_reminder_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="2" android:text="Drink water" android:textColor="#141816" android:textSize="16sp" />
-        <TextView android:id="@+id/combined_reminder_detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:layout_marginTop="3dp" android:text="Today · Every 30m" android:textColor="#626965" android:textSize="11sp" />
-    </LinearLayout>
-    <TextView android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginVertical="4dp" android:background="#DFE3E0" android:text="" />
-    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical" android:orientation="vertical">
-        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="UP NEXT" android:textColor="#626965" android:textSize="10sp" android:fontFamily="sans-serif-medium" android:letterSpacing="0.06" />
-        <TextView android:id="@+id/combined_event_countdown" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="20sp" android:autoSizeMaxTextSize="31sp" android:autoSizeStepGranularity="1sp" android:text="10 days" android:textColor="#141816" android:textSize="25sp" android:fontFamily="sans-serif-medium" />
-        <Chronometer android:id="@+id/combined_event_today_countdown" android:layout_width="match_parent" android:layout_height="wrap_content" android:format="%s" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="20sp" android:autoSizeMaxTextSize="31sp" android:autoSizeStepGranularity="1sp" android:textColor="#141816" android:textSize="25sp" android:fontFamily="sans-serif-medium" android:visibility="gone" />
-        <TextView android:id="@+id/combined_event_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="2" android:text="until Our monthsary" android:textColor="#141816" android:textSize="16sp" />
-        <TextView android:id="@+id/combined_event_detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:layout_marginTop="3dp" android:text="Mar 22 · All day" android:textColor="#626965" android:textSize="11sp" />
-    </LinearLayout>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget_root" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="10dp" android:gravity="top" android:background="@drawable/widget_background">
+<LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:showDividers="middle" android:divider="@drawable/widget_panel_gap">
+<LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:orientation="vertical" android:layout_weight="1" android:padding="6dp" android:gravity="top">
+<LinearLayout android:id="@+id/combined_reminder_header" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+<ImageView android:layout_width="14dp" android:layout_height="14dp" android:src="@drawable/widget_icon_clock" android:importantForAccessibility="no" />
+<TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Reminder" android:textSize="10sp" android:textColor="#625846" android:maxLines="1" android:ellipsize="end" android:layout_marginStart="5dp" android:fontFamily="sans-serif-medium" />
+</LinearLayout>
+<TextView android:id="@+id/combined_reminder_time" android:layout_width="match_parent" android:layout_height="0dp" android:text="10:30 AM" android:textSize="39sp" android:textColor="#24211C" android:maxLines="1" android:ellipsize="end" android:layout_weight="1" android:gravity="center_vertical" android:fontFamily="sans-serif" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="16sp" android:autoSizeMaxTextSize="39sp" android:autoSizeStepGranularity="1sp" />
+<TextView android:id="@+id/combined_reminder_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Drink water" android:textSize="17sp" android:textColor="#24211C" android:maxLines="2" android:ellipsize="end" android:fontFamily="sans-serif-medium" />
+<TextView android:id="@+id/combined_reminder_detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Today · Every 30m" android:textSize="12sp" android:textColor="#625846" android:maxLines="1" android:ellipsize="end" android:layout_marginTop="2dp" />
+</LinearLayout>
+<LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:orientation="vertical" android:layout_weight="1" android:padding="6dp" android:gravity="top">
+<LinearLayout android:id="@+id/combined_event_header" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+<ImageView android:layout_width="14dp" android:layout_height="14dp" android:src="@drawable/widget_icon_calendar" android:importantForAccessibility="no" />
+<TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Date" android:textSize="10sp" android:textColor="#625846" android:maxLines="1" android:ellipsize="end" android:layout_marginStart="5dp" android:fontFamily="sans-serif-medium" />
+</LinearLayout>
+<TextView android:id="@+id/combined_event_countdown" android:layout_width="match_parent" android:layout_height="0dp" android:text="10 days" android:textSize="56sp" android:textColor="#24211C" android:maxLines="1" android:ellipsize="end" android:layout_weight="1" android:gravity="center_vertical" android:fontFamily="sans-serif-black" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="16sp" android:autoSizeMaxTextSize="56sp" android:autoSizeStepGranularity="1sp" />
+<Chronometer android:id="@+id/combined_event_today_countdown" android:layout_width="match_parent" android:layout_height="0dp" android:format="%s" android:textColor="#24211C" android:textSize="56sp" android:fontFamily="sans-serif-black" android:visibility="gone" android:layout_weight="1" android:gravity="center_vertical" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="16sp" android:autoSizeMaxTextSize="56sp" android:autoSizeStepGranularity="1sp" />
+<TextView android:id="@+id/combined_event_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Our anniversary" android:textSize="17sp" android:textColor="#24211C" android:maxLines="2" android:ellipsize="end" android:fontFamily="sans-serif-medium" />
+<TextView android:id="@+id/combined_event_detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Jan 2 · All day" android:textSize="12sp" android:textColor="#625846" android:maxLines="1" android:ellipsize="end" android:layout_marginTop="2dp" />
+</LinearLayout>
+</LinearLayout>
 </LinearLayout>

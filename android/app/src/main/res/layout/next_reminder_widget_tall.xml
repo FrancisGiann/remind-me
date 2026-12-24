@@ -1,13 +1,9 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_root"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:gravity="center_vertical"
-    android:padding="12dp"
-    android:background="@drawable/widget_background">
-    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="NEXT REMINDER" android:textColor="#626965" android:textSize="10sp" android:fontFamily="sans-serif-medium" android:letterSpacing="0.1" />
-    <TextView android:id="@+id/next_reminder_time" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:layout_marginTop="8dp" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="20sp" android:autoSizeMaxTextSize="31sp" android:autoSizeStepGranularity="1sp" android:text="10:30 AM" android:textColor="#141816" android:textSize="24sp" android:fontFamily="sans-serif-medium" />
-    <TextView android:id="@+id/next_reminder_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="2" android:text="Drink water" android:textColor="#141816" android:textSize="19sp" />
-    <TextView android:id="@+id/next_reminder_detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="2" android:layout_marginTop="8dp" android:text="Today · Every 30m" android:textColor="#626965" android:textSize="13sp" />
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget_root" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="12dp" android:gravity="top" android:background="@drawable/widget_background">
+<LinearLayout android:id="@+id/widget_header" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+<ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/widget_icon_clock" android:importantForAccessibility="no" />
+<TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Next reminder" android:textSize="12sp" android:textColor="#625846" android:maxLines="1" android:ellipsize="end" android:layout_marginStart="5dp" android:fontFamily="sans-serif-medium" />
+</LinearLayout>
+<TextView android:id="@+id/next_reminder_time" android:layout_width="match_parent" android:layout_height="0dp" android:text="10:30 AM" android:textSize="58sp" android:textColor="#24211C" android:maxLines="1" android:ellipsize="end" android:layout_weight="1" android:gravity="center_vertical" android:fontFamily="sans-serif" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="22sp" android:autoSizeMaxTextSize="58sp" android:autoSizeStepGranularity="1sp" />
+<TextView android:id="@+id/next_reminder_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Drink water" android:textSize="18sp" android:textColor="#24211C" android:maxLines="2" android:ellipsize="end" android:fontFamily="sans-serif-medium" />
+<TextView android:id="@+id/next_reminder_detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Today · Every 30m" android:textSize="12sp" android:textColor="#625846" android:maxLines="2" android:ellipsize="end" android:layout_marginTop="2dp" />
 </LinearLayout>
