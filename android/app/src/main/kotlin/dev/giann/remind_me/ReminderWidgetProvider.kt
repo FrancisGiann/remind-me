@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.graphics.Typeface
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.format.DateFormat
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
@@ -55,6 +56,7 @@ internal object WidgetContent {
     private const val ACTION_WIDGET_REFRESH = "dev.giann.remind_me.action.WIDGET_REFRESH"
 
     private val reminderCompact = R.layout.reminder_widget_compact
+    private val reminderStandard = R.layout.reminder_widget_standard
     private val reminderWide = R.layout.reminder_widget_wide
     private val reminderExpanded = R.layout.reminder_widget
     private val reminderTall = R.layout.reminder_widget_tall
@@ -70,6 +72,7 @@ internal object WidgetContent {
     private data class ReminderContent(
         val title: String,
         val time: String,
+        val relative: String,
         val detail: String,
     )
 
@@ -89,18 +92,27 @@ internal object WidgetContent {
     private data class EventContent(
         val countdown: String,
         val title: String,
-        val detail: String,
+        val month: String,
+        val day: String,
+        val weekday: String,
+        val time: String,
         val todayAt: Long? = null,
     )
 
-    private enum class WidgetSize { COMPACT, TALL, WIDE, EXPANDED }
+    private enum class WidgetSize { COMPACT, STANDARD, TALL, WIDE, EXPANDED }
 
-    private fun responsiveViews(options: Bundle?, build: (WidgetSize) -> RemoteViews): RemoteViews {
+    private fun responsiveViews(
+        options: Bundle?,
+        combined: Boolean = false,
+        build: (WidgetSize) -> RemoteViews,
+    ): RemoteViews {
         if (Build.VERSION.SDK_INT >= 31) {
             return RemoteViews(
                 linkedMapOf(
                     SizeF(120f, 110f) to build(WidgetSize.COMPACT),
-                    SizeF(120f, 240f) to build(WidgetSize.TALL),
+                    (if (combined) SizeF(120f, 180f) else SizeF(120f, 240f)) to
+                        build(if (combined) WidgetSize.STANDARD else WidgetSize.TALL),
+                    *(if (combined) arrayOf(SizeF(120f, 240f) to build(WidgetSize.TALL)) else emptyArray()),
                     SizeF(240f, 110f) to build(WidgetSize.WIDE),
                     SizeF(240f, 180f) to build(WidgetSize.EXPANDED),
                 ),
@@ -111,6 +123,7 @@ internal object WidgetContent {
         val size = when {
             width >= 240 && height >= 180 -> WidgetSize.EXPANDED
             width >= 240 -> WidgetSize.WIDE
+            combined && height >= 180 -> WidgetSize.STANDARD
             height >= 220 -> WidgetSize.TALL
             else -> WidgetSize.COMPACT
         }
@@ -119,6 +132,7 @@ internal object WidgetContent {
 
     private fun reminderLayout(size: WidgetSize, combined: Boolean): Int = when (size) {
         WidgetSize.COMPACT -> if (combined) reminderCompact else nextReminderCompact
+        WidgetSize.STANDARD -> if (combined) reminderStandard else nextReminderCompact
         WidgetSize.TALL -> if (combined) reminderTall else nextReminderTall
         WidgetSize.WIDE -> if (combined) reminderWide else nextReminderWide
         WidgetSize.EXPANDED -> if (combined) reminderExpanded else nextReminderExpanded
@@ -126,6 +140,7 @@ internal object WidgetContent {
 
     private fun eventLayout(size: WidgetSize): Int = when (size) {
         WidgetSize.COMPACT -> eventCompact
+        WidgetSize.STANDARD -> eventCompact
         WidgetSize.TALL -> eventTall
         WidgetSize.WIDE -> eventWide
         WidgetSize.EXPANDED -> eventExpanded
@@ -134,7 +149,7 @@ internal object WidgetContent {
     fun combinedViews(context: Context, options: Bundle?): RemoteViews {
         val reminder = buildReminderState(context)
         val event = buildEventContent(context)
-        return responsiveViews(options) { size ->
+        return responsiveViews(options, combined = true) { size ->
             when {
                 reminder.content != null && event != null ->
                     buildCombined(context, reminderLayout(size, combined = true), reminder.content, event)
@@ -278,7 +293,8 @@ internal object WidgetContent {
         val reminder = nextReminder!!
         val days = localDayDifference(now, reminderAt!!)
         val relative = when (days) {
-            0 -> "Today"
+            0 -> if (Calendar.getInstance().apply { timeInMillis = reminderAt!! }
+                    .get(Calendar.HOUR_OF_DAY) >= 18) "Tonight" else "Today"
             1 -> "Tomorrow"
             else -> formatWeekday(reminderAt!!)
         }
@@ -289,8 +305,9 @@ internal object WidgetContent {
             .orEmpty()
         val content = ReminderContent(
             title = reminder.optString("title", "Reminder").ifBlank { "Reminder" },
-            time = formatTime(reminderAt!!),
-            detail = "$relative · Every $interval$endDate",
+            time = formatTime(context, reminderAt!!),
+            relative = relative,
+            detail = "Every $interval$endDate",
         )
         return ReminderState(content, EmptyContent("NEXT REMINDER", "No active reminders", "Open the app to add a reminder.", true, general = true))
     }
@@ -321,16 +338,14 @@ internal object WidgetContent {
             else -> "$days days"
         }
         val eventTitle = event.optString("title", "Upcoming date").ifBlank { "Upcoming date" }
-        val date = formatShortDate(eventAt!!)
-        val time = if (allDay) "All day" else formatTime(eventAt!!)
+        val at = eventAt!!
         return EventContent(
             countdown = countdown,
             title = eventTitle,
-            detail = if (days == 0) {
-                if (allDay) "Today · All day" else "Today · $time"
-            } else {
-                "$date · $time"
-            },
+            month = SimpleDateFormat("MMM", Locale.getDefault()).format(Date(at)).uppercase(Locale.getDefault()),
+            day = SimpleDateFormat("dd", Locale.getDefault()).format(Date(at)),
+            weekday = SimpleDateFormat("EEEE", Locale.getDefault()).format(Date(at)),
+            time = if (allDay) "All day" else formatTime(context, at),
             todayAt = eventAt!!.takeIf { !allDay && days == 0 && it > now },
         )
     }
@@ -344,10 +359,8 @@ internal object WidgetContent {
         val views = RemoteViews(context.packageName, layout)
         views.setTextViewText(R.id.combined_reminder_time, headline(reminder.time, isTime = true))
         views.setTextViewText(R.id.combined_reminder_title, reminder.title)
-        views.setTextViewText(R.id.combined_reminder_detail, reminder.detail)
         views.setTextViewText(R.id.combined_event_countdown, headline(event.countdown))
         views.setTextViewText(R.id.combined_event_title, event.title)
-        views.setTextViewText(R.id.combined_event_detail, event.detail)
         setTodayCountdown(views, R.id.combined_event_countdown, R.id.combined_event_today_countdown, event.todayAt)
         setTap(context, views, R.id.widget_root)
         return views
@@ -356,6 +369,7 @@ internal object WidgetContent {
     private fun buildNextReminder(context: Context, layout: Int, content: ReminderContent): RemoteViews {
         val views = RemoteViews(context.packageName, layout)
         views.setTextViewText(R.id.next_reminder_time, headline(content.time, isTime = true))
+        views.setTextViewText(R.id.next_reminder_relative, content.relative)
         views.setTextViewText(R.id.next_reminder_title, content.title)
         views.setTextViewText(R.id.next_reminder_detail, content.detail)
         setTap(context, views, R.id.widget_root)
@@ -366,7 +380,10 @@ internal object WidgetContent {
         val views = RemoteViews(context.packageName, layout)
         views.setTextViewText(R.id.event_countdown, headline(content.countdown))
         views.setTextViewText(R.id.event_title, content.title)
-        views.setTextViewText(R.id.event_detail, content.detail)
+        views.setTextViewText(R.id.event_month, content.month)
+        views.setTextViewText(R.id.event_day, content.day)
+        views.setTextViewText(R.id.event_weekday, content.weekday)
+        views.setTextViewText(R.id.event_detail, content.time)
         setTodayCountdown(views, R.id.event_countdown, R.id.event_today_countdown, content.todayAt)
         setTap(context, views, R.id.widget_root)
         return views
@@ -388,7 +405,7 @@ internal object WidgetContent {
 
     /** Keep the full spoken value while giving the number visual priority. */
     private fun headline(value: String, isTime: Boolean = false): CharSequence {
-        val separator = value.indexOf(' ')
+        val separator = value.indexOfFirst { it.isWhitespace() || it == '\u202f' || it == '\u00a0' }
         val numberEnd = if (separator > 0 && value.firstOrNull()?.isDigit() == true) separator else value.length
         return SpannableString(value).apply {
             if (numberEnd > 0) {
@@ -502,35 +519,23 @@ internal object WidgetContent {
     }
 
     private fun intervalLabel(minutes: Long): String = when {
-        minutes >= 1440 && minutes % 1440 == 0L -> "${minutes / 1440}d"
-        minutes >= 60 && minutes % 60 == 0L -> "${minutes / 60}h"
-        else -> "${minutes}m"
+        minutes == 1440L -> "day"
+        minutes >= 1440 && minutes % 1440 == 0L -> "${minutes / 1440} days"
+        minutes >= 60 && minutes % 60 == 0L -> "${minutes / 60} hr"
+        else -> "${minutes} min"
     }
 
-    private fun formatTime(at: Long): String = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(at))
+    private fun formatTime(context: Context, at: Long): String = DateFormat.getTimeFormat(context).format(Date(at))
     private fun formatWeekday(at: Long): String = SimpleDateFormat("EEE", Locale.getDefault()).format(Date(at))
-    private fun formatShortDate(at: Long): String = SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(at))
 
     private fun formatDateIdentifier(value: String): String = try {
-        val parts = value.split('-')
-        "${monthName(parts[1].toInt())} ${parts[2].toInt()}"
+        val date = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { isLenient = false }
+            .parse(value) ?: throw IllegalArgumentException("Invalid date")
+        val locale = Locale.getDefault()
+        val pattern = DateFormat.getBestDateTimePattern(locale, "MMMd")
+        SimpleDateFormat(pattern, locale).format(date)
     } catch (_: Exception) {
         value
-    }
-
-    private fun monthName(month: Int): String = when (month) {
-        1 -> "Jan"
-        2 -> "Feb"
-        3 -> "Mar"
-        4 -> "Apr"
-        5 -> "May"
-        6 -> "Jun"
-        7 -> "Jul"
-        8 -> "Aug"
-        9 -> "Sep"
-        10 -> "Oct"
-        11 -> "Nov"
-        else -> "Dec"
     }
 
     private fun localDayDifference(from: Long, to: Long): Int {
